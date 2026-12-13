@@ -217,15 +217,15 @@ test("normalizeChangePasswordResp handles both Rust { token } and legacy { ok }"
   assert.deepEqual(normalizeChangePasswordResp({ ok: true }), { ok: true });
 });
 
-test("normalizeHARExportHeaders prefers X-APEX-HAR-* and falls back to X-ARTEX-HAR-*", () => {
-  const legacyHeaders = new Map([
-    ["X-ARTEX-HAR-Exported", "15"],
-    ["X-ARTEX-HAR-Matched", "20"],
-    ["X-ARTEX-HAR-Truncated", "true"],
-    ["X-ARTEX-HAR-Truncated-Reason", "max_entries"],
+test("normalizeHARExportHeaders reads X-APEX-HAR-* headers", () => {
+  const truncatedHeaders = new Map([
+    ["X-APEX-HAR-Exported", "15"],
+    ["X-APEX-HAR-Matched", "20"],
+    ["X-APEX-HAR-Truncated", "true"],
+    ["X-APEX-HAR-Truncated-Reason", "max_entries"],
   ]);
   assert.deepEqual(
-    normalizeHARExportHeaders((k) => legacyHeaders.get(k) ?? null),
+    normalizeHARExportHeaders((k) => truncatedHeaders.get(k) ?? null),
     { exported: 15, matched: 20, truncated: true, truncatedReason: "max_entries" },
   );
 

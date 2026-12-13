@@ -548,11 +548,9 @@ export function normalizeChangePasswordResp(raw: unknown): { ok: boolean; token?
 }
 
 export function normalizeHARExportHeaders(getHeader: (name: string) => string | null): TrafficHARExportMeta {
-  const pick = (apexName: string, legacyName: string): string | null =>
-    getHeader(apexName) ?? getHeader(legacyName);
-  const exported = Number(pick("X-APEX-HAR-Exported", "X-ARTEX-HAR-Exported") ?? "0") || 0;
-  const matched = Number(pick("X-APEX-HAR-Matched", "X-ARTEX-HAR-Matched") ?? "0") || 0;
-  const truncated = pick("X-APEX-HAR-Truncated", "X-ARTEX-HAR-Truncated") === "true";
-  const truncatedReason = pick("X-APEX-HAR-Truncated-Reason", "X-ARTEX-HAR-Truncated-Reason") ?? undefined;
+  const exported = Number(getHeader("X-APEX-HAR-Exported") ?? "0") || 0;
+  const matched = Number(getHeader("X-APEX-HAR-Matched") ?? "0") || 0;
+  const truncated = getHeader("X-APEX-HAR-Truncated") === "true";
+  const truncatedReason = getHeader("X-APEX-HAR-Truncated-Reason") ?? undefined;
   return { exported, matched, truncated, truncatedReason };
 }

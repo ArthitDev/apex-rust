@@ -21,7 +21,7 @@ function load({ saved = null, languages = ["en-US"], language = "en-US", blocked
     context.window = {
       localStorage: {
         getItem(key) {
-          assert.equal(key, "artex.locale");
+          assert.equal(key, "apex.locale");
           if (blocked) throw new Error("Storage blocked");
           return saved;
         },
@@ -134,7 +134,7 @@ test("switching persists the existing storage key and reloads once", () => {
   state.api.setLocale("en");
   assert.equal(state.reloads(), 0);
   state.api.setLocale("zh-CN");
-  assert.deepEqual(state.writes, [["artex.locale", "zh-CN"]]);
+  assert.deepEqual(state.writes, [["apex.locale", "zh-CN"]]);
   assert.equal(state.reloads(), 1);
   const blocked = load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
@@ -144,13 +144,13 @@ test("switching persists the existing storage key and reloads once", () => {
 test("switching to Brazilian Portuguese persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("pt-BR");
-  assert.deepEqual(state.writes, [["artex.locale", "pt-BR"]]);
+  assert.deepEqual(state.writes, [["apex.locale", "pt-BR"]]);
   assert.equal(state.reloads(), 1);
 });
 
 test("switching to French persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("fr");
-  assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
+  assert.deepEqual(state.writes, [["apex.locale", "fr"]]);
   assert.equal(state.reloads(), 1);
 });
