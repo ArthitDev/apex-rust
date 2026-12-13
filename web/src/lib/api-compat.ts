@@ -399,14 +399,20 @@ export function normalizeWorkspaceListing(raw: unknown, dirPath = ""): Workspace
   const cleanBase = basePath.replace(/^\/+|\/+$/g, "");
   const entries: WorkspaceEntry[] = rawEntries.map((item) => {
     if (!isRecord(item)) {
-      return { name: "", path: "", dir: false, size: 0, mtime: "" };
+      return { name: "", path: "", dir: false, size: 0, mtime: 0 };
     }
     const name = typeof item.name === "string" ? item.name : "";
     const entryPath =
       typeof item.path === "string" && item.path ? item.path : cleanBase ? `${cleanBase}/${name}` : name;
     const dir = typeof item.dir === "boolean" ? item.dir : Boolean(item.is_dir);
     const size = typeof item.size === "number" ? item.size : 0;
-    const mtime = typeof item.mtime === "string" ? item.mtime : "";
+    let mtime = 0;
+    if (typeof item.mtime === "number" && Number.isFinite(item.mtime)) {
+      mtime = item.mtime;
+    } else if (typeof item.mtime === "string" && item.mtime) {
+      const parsed = Date.parse(item.mtime);
+      mtime = Number.isFinite(parsed) ? parsed : 0;
+    }
     return { name, path: entryPath, dir, size, mtime };
   });
   return { path: basePath, entries };

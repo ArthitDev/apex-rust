@@ -170,12 +170,14 @@ test("assets, workspace, traffic, hooks, notify, llmRecords, python, commands, l
   assert.equal(assets.total, 1);
   assert.equal(assets.assets.length, 1);
 
-  const ws = normalizeWorkspaceListing([{ name: "reports", is_dir: true, size: 0 }, { name: "a.txt", is_dir: false, size: 12 }], "task-1");
+  const ws = normalizeWorkspaceListing([{ name: "reports", is_dir: true, size: 0, mtime: "2026-12-12T00:00:00Z" }, { name: "a.txt", is_dir: false, size: 12, mtime: 1700000000000 }], "task-1");
   assert.equal(ws.path, "task-1");
   assert.equal(ws.entries[0].dir, true);
   assert.equal(ws.entries[0].path, "task-1/reports");
   assert.equal(ws.entries[1].dir, false);
+  assert.equal(ws.entries[0].mtime, Date.parse("2026-12-12T00:00:00Z"));
   assert.equal(ws.entries[1].size, 12);
+  assert.equal(ws.entries[1].mtime, 1700000000000);
 
   const traffic = normalizeTrafficResp({ items: [{ id: "e1", host: "example.com" }], total: 1 });
   assert.equal(traffic.enabled, true);
