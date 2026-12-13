@@ -36,6 +36,8 @@ import {
   normalizeTrafficHooksResp,
   normalizeTrafficResp,
   normalizeWorkspaceListing,
+  taskArchiveActionBatchPayload,
+  taskArchiveBatchPayload,
   toNumericIds,
   unwrapList,
 } from "@/lib/api-compat";
@@ -509,15 +511,15 @@ export const api = {
   taskArchive: (id: number) => get<TaskArchive>(`/task-archives/${id}`),
   archiveTask: (id: string) => post<TaskArchive>(`/tasks/${id}/archive`),
   archiveTasks: (taskIds: string[]) =>
-    post<unknown>("/tasks/archive/batch", { task_ids: taskIds, ids: toNumericIds(taskIds) }).then(normalizeArchiveBatch),
+    post<unknown>("/tasks/archive/batch", taskArchiveBatchPayload(taskIds)).then(normalizeArchiveBatch),
   restoreTaskArchive: (id: number) => post<TaskArchive>(`/task-archives/${id}/restore`),
   restoreTaskArchives: (archiveIds: number[]) =>
-    post<unknown>("/task-archives/restore/batch", { archive_ids: archiveIds, ids: archiveIds }).then(
+    post<unknown>("/task-archives/restore/batch", taskArchiveActionBatchPayload(archiveIds)).then(
       normalizeArchiveBatch,
     ),
   deleteTaskArchive: (id: number) => del<TaskArchive>(`/task-archives/${id}`),
   deleteTaskArchives: (archiveIds: number[]) =>
-    post<unknown>("/task-archives/delete/batch", { archive_ids: archiveIds, ids: archiveIds }).then(
+    post<unknown>("/task-archives/delete/batch", taskArchiveActionBatchPayload(archiveIds)).then(
       normalizeArchiveBatch,
     ),
   controlIntent: (

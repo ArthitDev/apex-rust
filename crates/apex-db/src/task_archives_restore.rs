@@ -39,7 +39,7 @@ impl DB {
         coordinate_with_schema_migration(&mut tx).await?;
 
         let row = sqlx::query(
-            "SELECT archive.task_id,task.exploration_id,archive.state
+            "SELECT archive.task_id,task.exploration_id,archive.state,to_jsonb(task)
              FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
              WHERE archive.id=$1 FOR UPDATE OF archive,task",
         )
@@ -51,6 +51,12 @@ impl DB {
         let exp_id: i64 = row.try_get(1)?;
         let state: String = row.try_get(2)?;
 
+        // The write and read-back can take time. Never archive a task that was
+        // edited or resumed since the repeatable-read snapshot was taken.
+        let current_task: Value = row.try_get(3)?;
+        if snapshot.tables.get("tasks").and_then(|rows| rows.get(0)) != Some(&current_task) {
+            return Err(DbError::TaskArchiveState);
+        }
         if state != ARCHIVING
             || task_id != snapshot.task_id
             || exp_id != snapshot.exploration_id
@@ -406,6 +412,14 @@ impl DB {
     }
 
     pub async fn delete_task_archive_stub(&self, archive_id: i64) -> Result<()> {
+        self.delete_task_archive_with_cleanup(archive_id, async { Ok(()) }).await
+    }
+
+    pub async fn delete_task_archive_with_cleanup(
+        &self,
+        archive_id: i64,
+        cleanup: impl std::future::Future<Output = std::result::Result<(), String>>,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         coordinate_with_schema_migration(&mut tx).await?;
 
@@ -439,15 +453,21 @@ impl DB {
         revoke_task_pins_tx(&mut tx, task_id).await?;
         settle_task_target_requests_tx(&mut tx, task_id).await?;
 
-        sqlx::query("DELETE FROM tasks WHERE id=$1 AND archived_at IS NOT NULL")
+        let deleted = sqlx::query("DELETE FROM tasks WHERE id=$1 AND archived_at IS NOT NULL")
             .bind(task_id)
             .execute(&mut *tx)
             .await?;
+        if deleted.rows_affected() != 1 {
+            return Err(DbError::TaskArchiveState);
+        }
         sqlx::query("DELETE FROM explorations WHERE id=$1")
             .bind(exp_id)
             .execute(&mut *tx)
             .await?;
 
+        // Finish all dependency checks and SQL before touching the file.
+        // A storage error rolls back the stub deletion so it can be retried.
+        cleanup.await.map_err(std::io::Error::other)?;
         tx.commit().await?;
         Ok(())
     }

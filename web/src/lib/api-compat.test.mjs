@@ -6,6 +6,10 @@ import {
   normalizeActivityHistoryResp,
   normalizeActivityResp,
   normalizeArchiveBatch,
+  failedArchiveBatchItems,
+  taskArchiveActionBatchPayload,
+  taskArchiveBatchPayload,
+  summarizeArchiveBatch,
   normalizeAssetsList,
   normalizeAudit,
   normalizeChangePasswordResp,
@@ -209,6 +213,45 @@ test("assets, workspace, traffic, hooks, notify, llmRecords, python, commands, l
 
   const batch = normalizeArchiveBatch([{ id: "1", ok: true }]);
   assert.equal(batch.items.length, 1);
+});
+
+test("archive batches count omitted rows and preserve explicit failures", () => {
+  const failed = { id: "2", ok: false, queued: false, error: "busy" };
+  const batch = normalizeArchiveBatch({ items: [{ id: "1", ok: true, queued: true }, failed] });
+  assert.deepEqual(batch.items[1], failed);
+  assert.deepEqual(summarizeArchiveBatch(batch, 2), { succeeded: 1, failed: 1 });
+  const malformed = normalizeArchiveBatch([null, {}, { error: "bad" }]);
+  assert.deepEqual(summarizeArchiveBatch(malformed, 3), { succeeded: 0, failed: 3 });
+  const rustRows = normalizeArchiveBatch([{ id: 81, task_id: 42, state: "restoring" }]);
+  assert.deepEqual(rustRows.items, [{ id: "42", archive_id: 81, ok: true, queued: true }]);
+  assert.deepEqual(summarizeArchiveBatch(rustRows, 2), { succeeded: 1, failed: 1 });
+  assert.deepEqual(summarizeArchiveBatch(rustRows, 1), { succeeded: 1, failed: 0 });
+});
+
+test("restore and delete batch failures retain archive IDs and backend errors", () => {
+  const result = normalizeArchiveBatch({
+    items: [
+      { id: "7", archive_id: 107, ok: false, queued: false, error: "busy" },
+      { id: "8", archive_id: 108, ok: true, queued: true },
+    ],
+  });
+  assert.deepEqual(failedArchiveBatchItems(result, [107, 108, 109]), [
+    { id: 107, error: "busy" },
+    { id: 109, error: undefined },
+  ]);
+});
+
+test("archive batch requests include detailed mode and retain legacy ID fields", () => {
+  assert.deepEqual(taskArchiveBatchPayload(["12", "invalid"]), {
+    task_ids: ["12", "invalid"],
+    ids: [12],
+    detailed: true,
+  });
+  assert.deepEqual(taskArchiveActionBatchPayload([21, 22]), {
+    archive_ids: [21, 22],
+    ids: [21, 22],
+    detailed: true,
+  });
 });
 
 test("normalizeChangePasswordResp handles both Rust { token } and legacy { ok }", () => {

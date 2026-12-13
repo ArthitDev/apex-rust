@@ -1,7 +1,8 @@
+mod package;
+mod workspace;
+
 use apex_archivestore::Store as ArchiveStore;
-use apex_db::task_archives::{
-    TaskArchive, ARCHIVING, DELETING, RESTORING,
-};
+use apex_db::task_archives::{ARCHIVING, DELETING, RESTORING, TaskArchive};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,7 +47,9 @@ impl TaskArchiveManager {
     pub fn from_env() -> Arc<Self> {
         let (store, store_err) = match ArchiveStore::from_env() {
             Ok(Some(s)) => {
-                info!("[task-archive] S3 object storage enabled with SHA-256 readback verification");
+                info!(
+                    "[task-archive] S3 object storage enabled with SHA-256 readback verification"
+                );
                 (Some(Arc::new(s)), None)
             }
             Ok(None) => (None, None),
@@ -121,10 +124,12 @@ impl TaskArchiveManager {
             return Ok(false);
         };
         if let Err(run_err) = self.execute_job(srv, &job).await {
-            let _ = srv
-                .db()
+            srv.db()
                 .fail_task_archive_job(job.id, &job.state, Some(&run_err))
-                .await;
+                .await
+                .map_err(|e| {
+                    format!("archive job {}: {run_err}; recording failure: {e}", job.id)
+                })?;
             return Err(format!("archive job {} ({}): {run_err}", job.id, job.state));
         }
         self.notify_worker();
@@ -145,54 +150,154 @@ impl TaskArchiveManager {
             return Err(err.clone());
         }
         srv.engine.cancel_task(job.task_id);
-        let _ = srv
-            .db()
-            .update_task_archive_progress(job.id, "snapshot_database", 20)
-            .await;
-        let _snapshot = srv
-            .db()
+        let db = srv.db();
+        db.update_task_archive_progress(job.id, "snapshot_database", 20)
+            .await
+            .map_err(|e| e.to_string())?;
+        let snapshot = db
             .snapshot_task_archive(job.task_id)
             .await
             .map_err(|e| e.to_string())?;
-        let _ = srv
-            .db()
-            .update_task_archive_progress(job.id, "finalize", 100)
-            .await;
-        Ok(())
+        let root = task_archive_dir(&srv.data_dir);
+        tokio::fs::create_dir_all(&root)
+            .await
+            .map_err(|e| e.to_string())?;
+        let staging = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
+        let file = staging.path().join("snapshot.tar.gz");
+        let data = srv.mgr.data_dir().to_owned();
+        let (verified, checksum, raw, compressed) = tokio::task::spawn_blocking(move || {
+            let (checksum, raw, compressed) = package::write(&file, &snapshot, &data)?;
+            drop(snapshot);
+            let verified = package::read(&file, &checksum, raw, compressed, None)?;
+            Ok::<_, String>((verified, checksum, raw, compressed))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let file = staging.path().join("snapshot.tar.gz");
+        let location = if let Some(store) = &self.store {
+            let uri = store
+                .uri(job.task_id, job.id, &checksum)
+                .replace(".tar.zst", ".tar.gz");
+            store
+                .upload(&self.cancel, &uri, &file, &checksum)
+                .await
+                .map_err(|e| e.to_string())?;
+            uri
+        } else {
+            // A retry must never replace a package from an uncertain previous commit.
+            let path = root.join(format!(
+                "task-{}-archive-{}-{checksum}.tar.gz",
+                job.task_id, job.id
+            ));
+            tokio::fs::hard_link(&file, &path)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::fs::File::open(&root)
+                .await
+                .map_err(|e| e.to_string())?
+                .sync_all()
+                .await
+                .map_err(|e| e.to_string())?;
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "invalid archive path")?
+        };
+        // Keep the durable copy on an ambiguous commit failure.
+        db.complete_task_archive(job.id, &verified, &location, &checksum, raw, compressed)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn restore_archive(&self, srv: &Server, job: &TaskArchive) -> Result<(), String> {
-        if !job.archive_path.is_empty() && job.archive_path.starts_with("s3://") {
-            ArchiveStore::validate(self.store.as_deref(), &job.archive_path)
+        let db = srv.db();
+        // On recovery after a committed restore, retry only cleanup.
+        if !db
+            .is_task_archive_restored(job.id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let path = if job.archive_path.starts_with("s3://") {
+                let file = temp.path().join("snapshot.tar.gz");
+                let store = self.remote_store(job)?;
+                let size =
+                    usize::try_from(job.compressed_size).map_err(|_| "invalid archive size")?;
+                store
+                    .download(&self.cancel, &job.archive_path, &file, &job.sha256, size)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                file
+            } else {
+                local_package_path(&srv.data_dir, job)?
+            };
+            let checksum = job.sha256.clone();
+            let (raw, compressed) = (job.original_size, job.compressed_size);
+            let data = srv.mgr.data_dir().to_owned();
+            let task_id = job.task_id;
+            let snapshot = tokio::task::spawn_blocking(move || {
+                package::read(&path, &checksum, raw, compressed, Some((&data, task_id)))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            db.restore_task_archive(job.id, &snapshot, job.remaining_timeout_seconds)
+                .await
                 .map_err(|e| e.to_string())?;
         }
-        let _ = srv
-            .db()
-            .update_task_archive_progress(job.id, "restore", 50)
-            .await;
-        Ok(())
+        self.remove_package(srv, job).await?;
+        db.complete_task_archive_restore(job.id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn remote_store(&self, job: &TaskArchive) -> Result<&ArchiveStore, String> {
+        let store = self.store.as_deref().ok_or("archive store unavailable")?;
+        let expected = store.uri(job.task_id, job.id, &job.sha256);
+        if job.archive_path != expected
+            && job.archive_path != expected.replace(".tar.zst", ".tar.gz")
+        {
+            return Err("archive location does not match this task".into());
+        }
+        Ok(store)
+    }
+
+    async fn remove_package(&self, srv: &Server, job: &TaskArchive) -> Result<(), String> {
+        if job.archive_path.starts_with("s3://") {
+            return self
+                .remote_store(job)?
+                .delete(&job.archive_path)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        let path = local_package_path(&srv.data_dir, job)?;
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     async fn delete_archive(&self, srv: &Server, job: &TaskArchive) -> Result<(), String> {
-        if job.archive_path.starts_with("s3://") {
-            if let Some(store) = &self.store {
-                store
-                    .delete(&job.archive_path)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-        } else if !job.archive_path.is_empty() {
-            let p = Path::new(&job.archive_path);
-            if p.exists() {
-                let _ = tokio::fs::remove_file(p).await;
-            }
-        }
-        let _ = srv
-            .db()
-            .update_task_archive_progress(job.id, "delete_complete", 100)
-            .await;
-        Ok(())
+        srv.db()
+            .delete_task_archive_with_cleanup(job.id, self.remove_package(srv, job))
+            .await
+            .map_err(|e| e.to_string())
     }
+}
+
+fn local_package_path(data_dir: &Path, job: &TaskArchive) -> Result<PathBuf, String> {
+    let path = PathBuf::from(&job.archive_path);
+    let expected = task_archive_dir(data_dir).join(format!(
+        "task-{}-archive-{}-{}.tar.gz",
+        job.task_id, job.id, job.sha256
+    ));
+    if job.sha256.len() != 64
+        || !job.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        || (path != expected && path != task_archive_path(data_dir, job.id, job.task_id))
+    {
+        return Err("invalid local archive location".into());
+    }
+    Ok(path)
 }
 
 pub fn task_archive_dir(data_dir: &Path) -> PathBuf {
@@ -210,7 +315,10 @@ mod tests {
     #[test]
     fn archive_paths_are_deterministic() {
         let base = Path::new("/tmp/apex-data");
-        assert_eq!(task_archive_dir(base), PathBuf::from("/tmp/apex-data/archives"));
+        assert_eq!(
+            task_archive_dir(base),
+            PathBuf::from("/tmp/apex-data/archives")
+        );
         assert_eq!(
             task_archive_path(base, 12, 99),
             PathBuf::from("/tmp/apex-data/archives/task-99-archive-12.tar.gz")

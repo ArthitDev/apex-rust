@@ -6,16 +6,26 @@
 
 ---
 
+| โฟลเดอร์ | เนื้อหา |
+| --- | --- |
+| [getting-started](getting-started/) | คู่มือติดตั้งและสื่อแนะนำ |
+| [architecture](architecture/) | โครงสร้างระบบและรายงานตรวจ API |
+| [operations](operations/) | การดูแลระบบและการสำรองข้อมูล |
+| [security](security/) | การแยกสภาพแวดล้อมและการกำหนดสิทธิ์ |
+| [traffic](traffic/) | เอกสารเกี่ยวกับข้อมูลการรับส่งและหลักฐาน |
+| [integrations](integrations/) | การเชื่อมต่อและส่วนเสริม |
+| [examples](examples/) · [assets](assets/) | ไฟล์ตัวอย่างและภาพประกอบ |
+
 ## 1. เริ่มต้นใช้งานและภาพรวม (Getting Started)
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
 | [`README.th.md`](../README.th.md) | ภาพรวมโปรเจกต์ สถาปัตยกรรมกราฟคู่ และความสามารถหลัก |
-| [`INSTALL.th.md`](../INSTALL.th.md) | คู่มือการติดตั้ง การตั้งค่าเริ่มต้น และการแก้ปัญหาที่พบบ่อย |
+| [`INSTALL.th.md`](getting-started/INSTALL.th.md) | คู่มือการติดตั้ง การตั้งค่าเริ่มต้น และการแก้ปัญหาที่พบบ่อย |
 | [`CONTRIBUTING.th.md`](../CONTRIBUTING.th.md) | แนวทางการร่วมพัฒนาและมาตรฐานโค้ด |
 | [`SECURITY.th.md`](../SECURITY.th.md) | โมเดลความปลอดภัยและการรายงานช่องโหว่ |
-| [`RSI.th.md`](../RSI.th.md) | ระบบการเรียนรู้และปรับปรุงตนเอง (Recursive Self-Improvement) |
-| [`install-video-script.th.md`](install-video-script.th.md) | สคริปต์วิดีโอแนะนำการติดตั้ง |
+| [`RSI.th.md`](integrations/RSI.th.md) | ระบบการเรียนรู้และปรับปรุงตนเอง (Recursive Self-Improvement) |
+| [`install-video-script.th.md`](getting-started/install-video-script.th.md) | สคริปต์วิดีโอแนะนำการติดตั้ง |
 
 ---
 
@@ -23,13 +33,13 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`ARCHITECTURE.th.md`](ARCHITECTURE.th.md) | แผนผังสถาปัตยกรรมระดับโค้ดและ Trust boundaries |
-| [`FRONTEND_PARITY_REPORT.md`](FRONTEND_PARITY_REPORT.md) | รายงานตรวจความสอดคล้อง API/SSE/Branding ระหว่าง `web/` กับ `apex-server` |
-| [`OPS.th.md`](OPS.th.md) | การปฏิบัติการ ลำดับความสำคัญของการตั้งค่า การสำรองข้อมูล และการหมุนเวียนกุญแจ |
-| [`local-systemd-deployment.th.md`](local-systemd-deployment.th.md) | การติดตั้งและรันด้วย systemd บนเครื่องเซิร์ฟเวอร์ |
-| [`task-archive-storage.th.md`](task-archive-storage.th.md) | การจัดเก็บและกู้คืน Task archive |
-| [`context-telemetry.th.md`](context-telemetry.th.md) | ระบบเก็บข้อมูล Telemetry ของบริบท LLM |
-| [`maas-cache-affinity.th.md`](maas-cache-affinity.th.md) | การจัดการ Cache affinity สำหรับ MaaS / LLM Providers |
+| [`ARCHITECTURE.th.md`](architecture/ARCHITECTURE.th.md) | แผนผังสถาปัตยกรรมระดับโค้ดและ Trust boundaries |
+| [`FRONTEND_PARITY_REPORT.md`](architecture/FRONTEND_PARITY_REPORT.md) | รายงานตรวจความสอดคล้อง API/SSE/Branding ระหว่าง `web/` กับ `apex-server` |
+| [`OPS.th.md`](operations/OPS.th.md) | การปฏิบัติการ ลำดับความสำคัญของการตั้งค่า การสำรองข้อมูล และการหมุนเวียนกุญแจ |
+| [`local-systemd-deployment.th.md`](operations/local-systemd-deployment.th.md) | การติดตั้งและรันด้วย systemd บนเครื่องเซิร์ฟเวอร์ |
+| [`task-archive-storage.th.md`](operations/task-archive-storage.th.md) | การจัดเก็บและกู้คืน Task archive |
+| [`context-telemetry.th.md`](operations/context-telemetry.th.md) | ระบบเก็บข้อมูล Telemetry ของบริบท LLM |
+| [`maas-cache-affinity.th.md`](operations/maas-cache-affinity.th.md) | การจัดการ Cache affinity สำหรับ MaaS / LLM Providers |
 
 ---
 
@@ -37,14 +47,14 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`SANDBOX.th.md`](SANDBOX.th.md) | สถาปัตยกรรม Container Sandbox |
-| [`sandbox-runtime-evaluation.th.md`](sandbox-runtime-evaluation.th.md) | การประเมิน Sandbox Runtime แบบต่างๆ |
-| [`bubblewrap-backend-plan.th.md`](bubblewrap-backend-plan.th.md) | แผนการรองรับ Bubblewrap backend |
-| [`MCP-CONTAINERS.th.md`](MCP-CONTAINERS.th.md) | การรัน MCP servers ภายในคอนเทนเนอร์ |
-| [`network-access.th.md`](network-access.th.md) | การควบคุมการเข้าถึงเครือข่ายและ Egress |
-| [`managed-execution-scope-and-audit.th.md`](managed-execution-scope-and-audit.th.md) | ขอบเขตการรันแบบควบคุมและการตรวจสอบย้อนหลัง (Audit) |
-| [`runtime-script-targets.th.md`](runtime-script-targets.th.md) | การตรวจสอบเป้าหมายในสคริปต์ขณะรัน |
-| [`operator-advisory-review.th.md`](operator-advisory-review.th.md) | ระบบรีวิวและอนุมัติคำแนะนำโดย Operator |
+| [`SANDBOX.th.md`](security/SANDBOX.th.md) | สถาปัตยกรรม Container Sandbox |
+| [`sandbox-runtime-evaluation.th.md`](security/sandbox-runtime-evaluation.th.md) | การประเมิน Sandbox Runtime แบบต่างๆ |
+| [`bubblewrap-backend-plan.th.md`](security/bubblewrap-backend-plan.th.md) | แผนการรองรับ Bubblewrap backend |
+| [`MCP-CONTAINERS.th.md`](security/MCP-CONTAINERS.th.md) | การรัน MCP servers ภายในคอนเทนเนอร์ |
+| [`network-access.th.md`](security/network-access.th.md) | การควบคุมการเข้าถึงเครือข่ายและ Egress |
+| [`managed-execution-scope-and-audit.th.md`](security/managed-execution-scope-and-audit.th.md) | ขอบเขตการรันแบบควบคุมและการตรวจสอบย้อนหลัง (Audit) |
+| [`runtime-script-targets.th.md`](security/runtime-script-targets.th.md) | การตรวจสอบเป้าหมายในสคริปต์ขณะรัน |
+| [`operator-advisory-review.th.md`](security/operator-advisory-review.th.md) | ระบบรีวิวและอนุมัติคำแนะนำโดย Operator |
 
 ---
 
@@ -52,14 +62,14 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`vulnerability-traffic-evidence.th.md`](vulnerability-traffic-evidence.th.md) | การผูกหลักฐานทราฟฟิกเข้ากับช่องโหว่ (Findings) |
-| [`traffic-har.th.md`](traffic-har.th.md) | การบันทึกและส่งออกทราฟฟิกในรูปแบบ HAR |
-| [`traffic-rewrite-rules.th.md`](traffic-rewrite-rules.th.md) | กฎการแก้ไขทราฟฟิกอัตโนมัติ (Rewrite rules) |
-| [`traffic-tamper-hooks.th.md`](traffic-tamper-hooks.th.md) | การเขียน Tamper hooks ด้วย HookVM |
-| [`traffic-socks5.th.md`](traffic-socks5.th.md) | การใช้งาน SOCKS5 proxy |
-| [`traffic-socks5-udp.th.md`](traffic-socks5-udp.th.md) | การรองรับ SOCKS5 UDP relay |
-| [`traffic-transparent.th.md`](traffic-transparent.th.md) | โหมด Transparent proxy |
-| [`scanner-user-agent.th.md`](scanner-user-agent.th.md) | การกำหนด User-Agent สำหรับเครื่องมือสแกน |
+| [`vulnerability-traffic-evidence.th.md`](traffic/vulnerability-traffic-evidence.th.md) | การผูกหลักฐานทราฟฟิกเข้ากับช่องโหว่ (Findings) |
+| [`traffic-har.th.md`](traffic/traffic-har.th.md) | การบันทึกและส่งออกทราฟฟิกในรูปแบบ HAR |
+| [`traffic-rewrite-rules.th.md`](traffic/traffic-rewrite-rules.th.md) | กฎการแก้ไขทราฟฟิกอัตโนมัติ (Rewrite rules) |
+| [`traffic-tamper-hooks.th.md`](traffic/traffic-tamper-hooks.th.md) | การเขียน Tamper hooks ด้วย HookVM |
+| [`traffic-socks5.th.md`](traffic/traffic-socks5.th.md) | การใช้งาน SOCKS5 proxy |
+| [`traffic-socks5-udp.th.md`](traffic/traffic-socks5-udp.th.md) | การรองรับ SOCKS5 UDP relay |
+| [`traffic-transparent.th.md`](traffic/traffic-transparent.th.md) | โหมด Transparent proxy |
+| [`scanner-user-agent.th.md`](traffic/scanner-user-agent.th.md) | การกำหนด User-Agent สำหรับเครื่องมือสแกน |
 
 ---
 
@@ -67,11 +77,11 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`browser-navigation.th.md`](browser-navigation.th.md) | การควบคุมเบราว์เซอร์และการสลับมือกับ Operator |
-| [`chat-bridge.th.md`](chat-bridge.th.md) | การเชื่อมต่อ Chat Bridge (เช่น Telegram) |
-| [`ghidra.th.md`](ghidra.th.md) | การวิเคราะห์ไบนารีด้วย Ghidra sidecar |
-| [`rsi-lessons.th.md`](rsi-lessons.th.md) | การจัดการบทเรียน (Lessons) จากการทำงานของ Agent |
-| [`ai-pr-review-technology.th.md`](ai-pr-review-technology.th.md) | แนวคิดและเทคโนโลยี AI PR Review |
+| [`browser-navigation.th.md`](integrations/browser-navigation.th.md) | การควบคุมเบราว์เซอร์และการสลับมือกับ Operator |
+| [`chat-bridge.th.md`](integrations/chat-bridge.th.md) | การเชื่อมต่อ Chat Bridge (เช่น Telegram) |
+| [`ghidra.th.md`](integrations/ghidra.th.md) | การวิเคราะห์ไบนารีด้วย Ghidra sidecar |
+| [`rsi-lessons.th.md`](integrations/rsi-lessons.th.md) | การจัดการบทเรียน (Lessons) จากการทำงานของ Agent |
+| [`ai-pr-review-technology.th.md`](architecture/ai-pr-review-technology.th.md) | แนวคิดและเทคโนโลยี AI PR Review |
 
 ---
 

@@ -7,7 +7,7 @@
 Build Image บน Docker engine ที่ Runner ใช้งาน:
 
 ```sh
-docker build -f Dockerfile.mcp-rea --target rea -t apex-mcp-rea:local .
+docker build -f deploy/docker/Dockerfile.mcp-rea --target rea -t apex-mcp-rea:local .
 ```
 
 คำสั่งนี้ติดตั้ง REA 6.8.0 (Node, JDK 21, JADX MCP JAR ที่ตรวจ Checksum แล้ว) สำหรับวิเคราะห์ APK/JADX แบบ Static (ไม่รวม Android emulator หรือ Ghidra) จากนั้นสร้างไฟล์ `mcp-profiles.json` สำหรับผู้ดูแลระบบนอก Workspace ของ Task:
@@ -30,7 +30,7 @@ docker build -f Dockerfile.mcp-rea --target rea -t apex-mcp-rea:local .
 
 ## โครงสร้าง Image อื่นๆ และขอบเขตความปลอดภัย
 
-Image ของ Stdio MCP ที่สร้างเองจาก Target `runtime` ใน `Dockerfile.mcp-rea` ต้องมี `/usr/local/bin/apex-mcp-bridge` และ `/usr/local/bin/apex-exec-wrap`, รองรับ UID/GID `10001`, Rootfs แบบ Read-only และไม่ประกาศ `VOLUME` เพิ่มเติม:
+Image ของ Stdio MCP ที่สร้างเองจาก Target `runtime` ใน `deploy/docker/Dockerfile.mcp-rea` ต้องมี `/usr/local/bin/apex-mcp-bridge` และ `/usr/local/bin/apex-exec-wrap`, รองรับ UID/GID `10001`, Rootfs แบบ Read-only และไม่ประกาศ `VOLUME` เพิ่มเติม:
 
 - **Shared Workspace:** ทั้ง Bash และ MCP เห็นโฟลเดอร์ Task เดียวกันที่ `/workspace` แต่ไม่เห็น Task อื่น, `keys/` หรือ Docker socket
 - **การส่งผ่านค่า:** `apex-mcp-bridge` ใช้ Base64-encoded arguments ผ่าน Unix socket `/tmp/apex-mcp.sock` (ไม่ใช่การเข้ารหัส) และระบบปฏิเสธตัวแปร Environment ที่ดูเหมือน Credential (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET`)
@@ -43,7 +43,7 @@ Image ของ Stdio MCP ที่สร้างเองจาก Target `run
 การทดสอบ Isolation:
 
 ```sh
-docker build -f Dockerfile.mcp-rea --target runtime -t apex-mcp-runtime:test .
-docker build -f Dockerfile.egress-proxy -t apex-egress-proxy:local .
+docker build -f deploy/docker/Dockerfile.mcp-rea --target runtime -t apex-mcp-runtime:test .
+docker build -f deploy/docker/Dockerfile.egress-proxy -t apex-egress-proxy:local .
 APEX_MCP_TEST_IMAGE=apex-mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
 ```

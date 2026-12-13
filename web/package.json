@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "test:e2e": "playwright test",
     "build": "next build",
     "build:static": "NEXT_EXPORT=1 next build",
     "start": "next start",
@@ -65,6 +66,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.1",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.2",
     "@types/node": "^22.20.0",
     "@types/react": "^19.2.17",

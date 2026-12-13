@@ -44,11 +44,13 @@ parking_lot.workspace = true
 regex.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
+tar = { version = "0.4", default-features = false }
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

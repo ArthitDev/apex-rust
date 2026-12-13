@@ -541,7 +541,61 @@ export function normalizeTaskArchivesPage(raw: unknown, page = 1, size = 20): Ta
 }
 
 export function normalizeArchiveBatch(raw: unknown): { items: ArchiveBatchItem[] } {
-  return { items: unwrapList<ArchiveBatchItem>(raw, "items") };
+  const items: ArchiveBatchItem[] = [];
+  for (const row of unwrapList<ArchiveBatchItem | { id: number; task_id: number }>(raw, "items")) {
+    if (!row || typeof row !== "object") continue;
+    if ("ok" in row && typeof row.ok === "boolean") {
+      items.push(row);
+    } else if (
+      "task_id" in row &&
+      Number.isSafeInteger(row.task_id) &&
+      row.task_id > 0 &&
+      Number.isSafeInteger(row.id) &&
+      row.id > 0
+    ) {
+      // Rust returns only the TaskArchive records accepted into the queue.
+      items.push({ id: String(row.task_id), archive_id: row.id, ok: true, queued: true });
+    }
+  }
+  return { items };
+}
+
+export function summarizeArchiveBatch(
+  result: { items: ArchiveBatchItem[] },
+  requestedCount: number,
+): { succeeded: number; failed: number } {
+  const succeeded = result.items.filter((item) => item.ok).length;
+  return { succeeded, failed: Math.max(0, requestedCount - succeeded) };
+}
+
+export function failedArchiveBatchItems(
+  result: { items: ArchiveBatchItem[] },
+  requestedArchiveIDs: number[],
+): { id: number; error?: string }[] {
+  const failures = new Map<number, string | undefined>();
+  const succeeded = new Set<number>();
+  for (const item of result.items) {
+    const id = Number(item.archive_id ?? item.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    if (item.ok) succeeded.add(id);
+    else failures.set(id, item.error);
+  }
+  for (const id of requestedArchiveIDs) {
+    if (!succeeded.has(id) && !failures.has(id)) failures.set(id, undefined);
+  }
+  return [...failures].map(([id, error]) => ({ id, error }));
+}
+
+export function taskArchiveBatchPayload(taskIds: string[]): { task_ids: string[]; ids: number[]; detailed: true } {
+  return { task_ids: taskIds, ids: toNumericIds(taskIds), detailed: true };
+}
+
+export function taskArchiveActionBatchPayload(archiveIDs: number[]): {
+  archive_ids: number[];
+  ids: number[];
+  detailed: true;
+} {
+  return { archive_ids: archiveIDs, ids: archiveIDs, detailed: true };
 }
 
 export function normalizeChangePasswordResp(raw: unknown): { ok: boolean; token?: string } {

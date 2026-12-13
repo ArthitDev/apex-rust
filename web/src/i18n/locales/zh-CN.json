@@ -98,6 +98,7 @@
   "{count} selected request(s) were not decided and stay pending:": "选中的 {count} 个请求未能完成决策，仍处于待处理状态：",
   "{count} tasks": "{count} 个任务",
   "{count} tasks are not yet categorized.": "还有 {count} 个任务未分类。",
+  "{count} tasks could not be archived": "{count} 个任务未能归档",
   "{count} tasks could not be archived: {details}": "{count} 个任务未能归档：{details}",
   "{count} tasks could not be moved: {details}": "{count} 个任务未能移动：{details}",
   "{count} tasks could not be moved: {details} and more": "{count} 个任务未能移动：{details} 等",

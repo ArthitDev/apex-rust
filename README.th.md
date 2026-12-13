@@ -1,217 +1,76 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/apex-logo.png" width="104" alt="โลโก้ APEX">
+</p>
 
-<img src="docs/assets/apex-logo.png" width="128" alt="โลโก้ apex" />
+# APEX
 
-# `apex`
+[English](README.md) · [สารบัญเอกสาร](docs/README.md) · [คู่มือผู้ร่วมพัฒนา](CONTRIBUTING.th.md) · [นโยบายความปลอดภัย](SECURITY.th.md)
 
-**ระบบทดสอบเจาะระบบอัตโนมัติที่เก็บหลักฐานครบถ้วนทุกขั้นตอน (Rust + Next.js)**
+APEX เป็นแพลตฟอร์มที่ติดตั้งบนเซิร์ฟเวอร์ของคุณเอง ใช้เอเจนต์หลายตัวร่วมกันประเมินความปลอดภัยของระบบที่ได้รับอนุญาต ในแต่ละงาน ผู้ตรวจสอบสามารถย้อนดูประวัติการทำงาน เปิดหลักฐานที่รองรับข้อค้นพบ ตรวจไฟล์ และดูปริมาณโทเคนที่ใช้ได้จากที่เดียว
 
-[![CI](https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml/badge.svg)](https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml)
+ฝั่งเซิร์ฟเวอร์พัฒนาด้วย Rust และจัดเก็บข้อมูลใน PostgreSQL ส่วนแดชบอร์ดใช้ Next.js 16 และ React 19 โครงการนี้เริ่มจากการนำ [ARTEX](https://github.com/BaaRai/ARTEX) มาเขียนใหม่ด้วย Rust
 
-[English](README.md) · [ภาษาไทย](README.th.md)
+![แดชบอร์ด APEX](docs/assets/dashboard.png)
 
-[เริ่มต้นใช้งานอย่างรวดเร็ว](#เริ่มต้นใช้งานอย่างรวดเร็ว-quick-start) · [ภาพหน้าจอ](#ภาพหน้าจอ) · [หลักการทำงาน](#หลักการทำงาน) · [โครงสร้าง Crates](#โครงสร้าง-rust-workspace) · [สารบัญเอกสาร](docs/README.md) · [ความปลอดภัย](SECURITY.th.md)
+## ตรวจงานย้อนหลัง
 
-</div>
+| อยากรู้อะไร | เปิดดูที่ไหน |
+| --- | --- |
+| ระหว่างทำงานเกิดอะไรขึ้นบ้าง | ไทม์ไลน์แสดงกิจกรรมและการเปลี่ยนสถานะตามลำดับเวลา |
+| มีระบบใดปรากฏในหลายงาน | Asset Graph รวมรายการระบบที่พบร่วมกัน ส่วน Exploration Graph แสดงประวัติของแต่ละงาน |
+| ข้อค้นพบนี้มีหลักฐานอะไร | เปิดข้อค้นพบเพื่อดูหลักฐานและข้อมูลการรับส่งที่บันทึกไว้ |
+| งานใดใช้โทเคนมากที่สุด | ดูยอดการใช้โทเคนแยกตามงานและเซสชัน |
+| จะเปิดงานที่เก็บไว้ได้อย่างไร | หน้ารายการ Archive แสดงที่จัดเก็บ ความคืบหน้า และสาเหตุเมื่อดำเนินการไม่สำเร็จ |
 
----
+ใช้ APEX เฉพาะกับระบบที่คุณเป็นเจ้าของหรือได้รับอนุญาตให้ตรวจสอบอย่างชัดเจน หากพบปัญหาด้านความปลอดภัยของโครงการ ดูช่องทางแจ้งแบบส่วนตัวได้ใน [นโยบายความปลอดภัย](SECURITY.th.md)
 
-`apex` เป็นแพลตฟอร์มทดสอบเจาะระบบอัตโนมัติที่ขับเคลื่อนด้วย LLM แบบ Self-hosted พัฒนาเป็น **Rust Workspace 35 Crates** คู่กับหน้าเว็บ **Next.js 16 / React 19** (`web/`) ตัว Planner จะแตกเป้าหมายออกเป็น Intents, Workers ลงมือปฏิบัติจริงด้วยเครื่องมือจริงผ่าน Recording MITM Proxy และ Sandbox ที่แยกสิทธิ์ และผลลัพธ์ทั้งหมดจะถูกเขียนกลับเข้าสู่ **กราฟที่เชื่อมโยงกันสองชุด** ทุก Finding ผูกกับ Request และ Response ที่ดักจับได้จริงเป็นหลักฐาน และทุกการกระทำอัตโนมัติต้องผ่านกฎขอบเขต (Scope rules), ประตูอนุมัติ (Approval gates) และงบประมาณ (Budgets)
+## เก็บงานและกู้คืนข้อมูล
 
-- **สำรวจจริง ไม่ใช่แค่แชต:** การแตกเป้าหมาย การส่งต่อ Intent การทำงานของ Worker และการเขียนผลกลับ ก่อตัวเป็นวงจรปิด (Closed loop) ที่เดินหน้าต่อไปจนกว่าเป้าหมายจะได้รับการพิสูจน์
-- **สองกราฟ หนึ่ง Audit Trail:** **Asset graph** ที่ใช้ร่วมกันบอก *ว่ามีอะไรอยู่บ้าง*; **Exploration graph** ประจำแต่ละ Task บอก *ว่าลองอะไรไปแล้ว ได้ผลอะไร และทำไม* โดยมี Anchors เชื่อมทั้งสองเข้าด้วยกัน
-- **Finding พร้อมหลักฐาน:** Live HTTP/HTTPS Recording MITM Proxy (`:8788` ออกใบรับรอง EC P-256 อัตโนมัติพร้อม fallback เป็น TCP tunnel), HAR import/export, Tamper/Rewrite HookVM และการทดสอบซ้ำ (Retests) ผูกติดกับ Request/Response ที่แน่นอน
-- **ทำงานอัตโนมัติอย่างมีเบรก:** รองรับการอนุมัติโดยมนุษย์ (Human-in-the-loop), กฎระดับ `argv` prefix, Scope/Deny gates, งบประมาณ Token และ Turn, ตัวควบคุมความดังต่อเป้าหมาย (Noise governor) และการกั้นขอบเขตผลลัพธ์จากเครื่องมือเพื่อป้องกัน Prompt Injection
-- **Self-hosted และไม่ผูกติดกับโมเดล:** ใช้ PostgreSQL ร่วมกับ Endpoint ที่รองรับ Anthropic Messages, OpenAI Chat Completions, **OpenAI Responses API (`/v1/responses`)**, OpenAI-compatible gateways, Bedrock gateway หรือ Ollama ในเครื่อง พร้อมบันทึก `llm_usage` / `llm_records` และทดสอบเชื่อมต่อจริง (`POST /api/llm/test`)
+แพ็กเกจของแต่ละงานประกอบด้วยข้อมูลจาก PostgreSQL ไฟล์ใน Workspace ไฟล์ชั่วคราวที่แยกเก็บไว้บนดิสก์ และบันทึกการสนทนาของงานนั้น ระบบเก็บแพ็กเกจไว้ในเครื่องตามค่าเริ่มต้น หรือเลือกใช้บริการที่รองรับ S3 ได้ ไฟล์ต้นฉบับใน Workspace ยังอยู่บนดิสก์ จึงควรเผื่อพื้นที่สำหรับทั้งต้นฉบับและสำเนา
 
----
+1. **เลือกงานที่หยุดพักหรือสิ้นสุดแล้ว** เมื่อสั่ง Archive ระบบจะสร้างไฟล์ `.tar.gz` อ่านกลับ และตรวจ SHA-256 ก่อนแสดงสถานะพร้อมใช้ ข้อมูลฐานข้อมูลในรูป JSON มีขนาดได้สูงสุด 1 GiB
+2. **ตรวจผลทีละรายการ** สถานะเข้าคิวหมายถึงระบบรับคำขอแล้ว การเก็บงานอาจยังล้มเหลวระหว่างประมวลผลได้ เมื่อเลือกหลายงานพร้อมกัน แดชบอร์ดจะแจ้งรายการที่เข้าคิวไม่สำเร็จ
+3. **กู้ไฟล์ที่หายไป** ระบบจะข้ามไฟล์ที่เนื้อหาตรงกันและเก็บไฟล์ที่เพิ่มภายหลังไว้ หากชื่อซ้ำแต่เนื้อหาต่างกัน ระบบจะหยุดและแจ้งตำแหน่งไฟล์ หากต้องการใช้ฉบับในแพ็กเกจ ให้ย้ายไฟล์ที่แก้ไขไปเก็บที่อื่นก่อนลองใหม่
+4. **ตรวจผลหลังการกู้คืน** เมื่อฐานข้อมูลยืนยันการกู้คืนแล้ว ระบบจะลบแพ็กเกจ หากลบไม่สำเร็จ การลองใหม่จะดำเนินการต่อเฉพาะขั้นตอนที่ค้างอยู่ แพ็กเกจเก่าที่มีเพียง `snapshot.json` กู้คืนได้เฉพาะข้อมูลในฐานข้อมูล
 
-> **ติดตั้งเป็นครั้งแรกใช่ไหม?** ดูรายละเอียดเพิ่มเติมได้ใน [INSTALL.th.md](INSTALL.th.md) และ [สารบัญเอกสารทั้งหมด](docs/README.md)
+รายละเอียดการตั้งค่า S3 ประเภทไฟล์ที่รองรับ และการกู้คืนเมื่องานหยุดกลางทางอยู่ใน [คู่มือจัดเก็บ Task Archive](docs/operations/task-archive-storage.th.md)
 
-## เริ่มต้นใช้งานอย่างรวดเร็ว (Quick start)
+## ทดสอบการเปลี่ยนแปลง
 
-### ความต้องการเบื้องต้น
-- **Rust toolchain** (Edition `2024`)
-- **Node.js 20+** และ `npm` (สำหรับ Web UI ในโฟลเดอร์ `web/`)
-- **PostgreSQL 15+** (สำหรับเก็บข้อมูลและ Dual-graph)
+เริ่มจากโฟลเดอร์หลักของโครงการ ใช้ Rust ที่รองรับ edition 2024 ส่วนการทดสอบหน้าเว็บต้องใช้ Node.js 20 ขึ้นไปและ npm
 
-### 1. โคลนรีโพซิทอรีและ Build ฝั่ง Rust
-
-```bash
-git clone https://github.com/dek1billiontoken/apex.git
-cd apex
-cargo build --workspace
+```sh
+cargo test -p apex-server --lib task_archives::
 ```
 
-### 2. รันเซิร์ฟเวอร์ `apex` และ Recording Proxy
+ชุดทดสอบการกู้คืนจะสร้างและลบฐานข้อมูลชั่วคราว ให้ตั้ง `APEX_TEST_DATABASE_URL` ให้ชี้ไปยัง PostgreSQL สำหรับทดสอบโดยใช้บัญชีที่สร้างฐานข้อมูลได้ หากไม่ได้ตั้งตัวแปรนี้ ระบบจะข้ามการทดสอบฐานข้อมูล
 
-```bash
-cargo run -p apex-cli -- \
-  --addr 127.0.0.1:8787 \
-  --proxy 127.0.0.1:8788 \
-  --data ./data
+```sh
+cargo test -p apex-server --test pg_server task_archive_file_
 ```
 
-ตัวเลือก CLI ที่ใช้บ่อย (`cargo run -p apex-cli -- --help`):
-- `--addr <HOST:PORT>` — ที่อยู่ Web/API (ค่าเริ่มต้น `127.0.0.1:8787`; รองรับรูปย่อ `:8787` เป็น `0.0.0.0:8787`)
-- `--proxy <HOST:PORT>` — ที่อยู่ Recording MITM Proxy (ค่าเริ่มต้น `127.0.0.1:8788`; รองรับรูปย่อ `:8788` เป็น `0.0.0.0:8788`)
-- `--data <DIR>` — โฟลเดอร์เก็บข้อมูล
-- `--exec-uid <UID>` / `--exec-gid <GID>` — ระบุ UID/GID สำหรับแยกสิทธิ์การรัน
-- `--shared-browser` — เปิดใช้งานเบราว์เซอร์กลางพร้อม Live View และ Take-over
-- `--dev-insecure-no-isolation` — ปิดการแยกสิทธิ์เฉพาะตอนพัฒนาบนเครื่อง
-- `--rotate-secrets` — หมุนเวียนกุญแจเข้ารหัสที่จัดเก็บไว้
+หากต้องการทดสอบ S3 ให้ตั้งค่าบักเก็ตชั่วคราวบนบริการ S3 ที่รับการเชื่อมต่อผ่าน loopback ตามคู่มือจัดเก็บ ตั้ง `APEX_TEST_LOCAL_S3=1` แล้วรันเคส `task_archive_s3_workspace_round_trip` ในชุด `pg_server`
 
-### 3. รัน Web UI (โหมดพัฒนา)
-
-```bash
+```sh
 cd web
-npm install
-npm run dev
-```
-
-เปิดเบราว์เซอร์ไปที่ `http://localhost:3000` (หรือ `http://127.0.0.1:8787` เมื่อเปิดผ่านเซิร์ฟเวอร์หลัก)
-
-### 4. รันด้วย Docker Compose และทดสอบปิด Goal แบบ HTTP E2E
-
-```bash
-docker compose up -d --build
-
-# ตรวจสอบเส้นทาง HTTP bound-traffic -> prove_goal บนชุดคอนเทนเนอร์จริง
-./scripts/verify-http-goal.sh
-```
-
-### 5. รันชุดทดสอบ (Tests)
-
-โปรเจกต์มี GitHub Actions CI (`.github/workflows/ci.yml`) ตรวจทั้ง Rust workspace, HTTP goal integration harness, ชุดเทสต์ฝั่ง `web/` และ `docker-compose.yml` อัตโนมัติทุก push และ PR:
-
-```bash
-# ทดสอบ Rust workspace และ HTTP goal E2E harness
-cargo test --workspace
-cargo test -p apex-server --test http_goal_flow
-
-# ตรวจสอบโค้ด i18n และทดสอบฝั่ง Web UI
-cd web
-npm run check
+npm ci
 npm run test:i18n
-npm run test:auth
-npm run test:reducers
+node --import ./scripts/register-alias.mjs --test src/lib/api-compat.test.mjs
+npx playwright install chromium
+npm run test:e2e
 ```
 
----
+Playwright เปิดเว็บเซิร์ฟเวอร์ในเครื่องและใช้คำตอบจำลองจาก API เพื่อทดสอบหน้าเข้าสู่ระบบกับการเลือกภาษา หากมี Chromium อยู่แล้ว ระบุพาธผ่าน `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` ได้
 
-## การหมุนเวียน Worker ข้ามหลาย Provider (Multi-provider workers)
+## แผนที่โค้ดและเอกสาร
 
-ใน **System → LLM** ให้ตั้งค่าโปรไฟล์ที่ต้องการใช้ จากนั้นใน **System → Settings** ตั้งจำนวน Worker ที่ทำงานพร้อมกันอย่างน้อย **2** ก่อนเริ่ม Task และใน **System → Agents → Worker** ให้ตั้งค่าโมเดลเป็น "ตาม Task" (Follow the task)
+| ส่วนที่สนใจ | จุดเริ่มต้น |
+| --- | --- |
+| สถาปัตยกรรมและข้อมูล | [คู่มือสถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md) · [โครงสร้าง PostgreSQL](crates/apex-db/schema.sql) |
+| การเก็บและกู้คืนงาน | [ตัวจัดการงาน](crates/apex-server/src/task_archives.rs) · [การจัดการไฟล์](crates/apex-server/src/task_archives/workspace.rs) · [Object Storage](crates/apex-archivestore) |
+| แดชบอร์ดและ API | [โค้ดหน้าเว็บ](web/src) · [ตัวแปลงคำตอบจาก API](web/src/lib/api-compat.ts) · [รายงานตรวจ API](docs/architecture/FRONTEND_PARITY_REPORT.md) |
+| การทดสอบ | [PostgreSQL](crates/apex-server/tests/pg_server.rs) · [เบราว์เซอร์](web/e2e) · [ขั้นตอน CI](.github/workflows/ci.yml) |
 
-เมื่อสร้าง Task ให้เลือกโปรไฟล์ใน **LLM config chain** จัดลำดับ และเปิดใช้งาน **Enable multi-LLM worker rotation** การหมุนเวียนจะสลับจ่าย Worker intents เป็น A, B, A, B ตามลำดับโดยไม่ขึ้นกับลำดับการเสร็จสิ้น หาก Provider ใดถูกคัดออกหรือโควตาหมด ระบบจะข้ามไปยังโปรไฟล์หลักของ Task และสามารถอัปเดตผ่าน API `PUT /api/tasks/{id}/llm` ด้วย `llm_rotate: true` พร้อมรายการ `llm_profile_ids` ได้
+## สัญญาอนุญาตและที่มา
 
----
-
-## ภาพหน้าจอ
-
-<div align="center">
-  <img src="web/media/dashboard.png" alt="apex dashboard" width="860" />
-</div>
-
----
-
-## หลักการทำงาน
-
-### สถาปัตยกรรมกราฟคู่: Exploration Graph + Asset Graph
-
-ระบบแยก *เป้าหมายคืออะไร* ออกจาก *การทดสอบคืบหน้าไปแค่ไหนแล้ว* ออกเป็นสองกราฟที่เป็นอิสระต่อกันและเชื่อมโยงด้วย Anchors:
-
-- **Asset graph (ใช้ร่วมกันข้าม Task):** แหล่งความจริงเดียวสำหรับ `root_domain / subdomain / ip / service / app / endpoint` ภายใต้การดูแลของ Company โดยโปรแกรมเป็นผู้คำนวณความสัมพันธ์แม่-ลูกและ Deduplication key ส่วน Agent ทำหน้าที่ส่ง Raw observations เท่านั้น
-- **Exploration graph (แยกตาม Task):** เส้นทางการให้เหตุผลและความคืบหน้าของ Task: โหนด `goal / intent / fact / finding / hint` เชื่อมต่อกันด้วย Edge `spawns / derived_from / yields / proves`
-- **Anchors เชื่อมทั้งสองเข้าด้วยกัน:** `exploration_anchors(node_id, asset_id)` ผูก Intents, Facts และ Findings เข้ากับ Asset จริง ซึ่งเป็นรากฐานของ **Asset test coverage** และ Coverage graph
-
-<div align="center">
-  <img src="docs/assets/dual-graph-architecture.jpg" alt="apex Dual-Graph Architecture" width="860" />
-</div>
-
-### วงจรการทำงานของ Engine (The engine loop)
-
-Engine ทำงานแบบ Event-driven: ทุกการเปลี่ยนแปลงบนกราฟจะปลุก Planner, Workers จองและรัน Intents, และการเขียนผลกลับจะกระตุ้นรอบถัดไปจนกว่า `prove_goal` จะปิด Task:
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant EV as graph-change debounce
-  participant P as planner
-  participant FR as frontier intent queue
-  participant W as worker
-  participant PX as recording proxy
-  participant DB as dual graphs + activity
-
-  EV-->>P: wake up
-  P->>DB: read situation (graph_overview prefetch + coverage/scope)
-  P->>FR: dispatch 0..N intents (with asset_ids)
-  Note over P,FR: most wake-ups dispatch 0 (no new direction means done)
-  W->>FR: claimNext claims one intent
-  W->>DB: fetch the raw assets of the intent's asset_ids
-  W->>PX: real tool execution (Kali / Bash / HTTP)
-  PX-->>W: response (fully traced + CA verified)
-  W->>DB: write back fact / asset / finding + per-step activity
-  DB-->>EV: graph change
-  EV-->>P: wake again (closed loop)
-```
-
----
-
-## ความสามารถหลัก (Features)
-
-### หลักฐานที่ตรวจสอบได้ ไม่ใช่แค่ Chat Log
-- **Recording MITM proxy (`:8788`)** พร้อม CA ที่สร้างขึ้นเอง: ดักจับคำสั่ง Bash/HTTP และผูกหลักฐานเข้ากับ Finding
-- **Opt-in shared browser พร้อม Live View และ Take-over:** เปิดใช้งานด้วย `--shared-browser` เพื่อให้ Operator กด **Take over** ผ่านหน้าเว็บเมื่อเจอการยืนยันตัวตน แล้ว **Hand back** ให้ Agent ทำงานต่อในแท็บเดิม
-- **Verified findings:** Finding จะเป็น `verified` ได้เมื่อมี Proof/Response ที่ผูกไว้และข้อความอ้างอิงตรงตามจริง (ถอดรหัส gzip/deflate ก่อนตรวจ)
-- **Traffic replay & Vulnerability retest loop:** เล่นคำขอซ้ำได้จากหน้ารายละเอียดทราฟฟิก และมี `retester` agent คอยทดสอบซ้ำเพื่อปรับสถานะเป็น `Still reproducible / Fixed / Cannot confirm`
-- **Reports and exports:** ส่งออกรายงาน Markdown, CSV, JSON และ Task archives โดยเก็บ Snapshot ทราฟฟิกแบบเข้ารหัส
-
-### การควบคุมที่แม่นยำโดยไม่ทำให้ช้าลง
-- **Interception gate:** ตรวจสอบ Tool Call ด้วยกฎ `string`, `regex` หรือ **argv prefix** (JSON array 1–8 tokens สำหรับ Bash เช่น `["git","push"]`) พร้อมบันทึกผู้ตัดสินใจ (`human`, `rule`, `model`, `system`)
-- **Scope และ Target gate:** ปฏิเสธเป้าหมายที่ไม่ได้รับอนุญาต และแยกสิทธิ์ออกจาก Sandbox Egress List
-- **Budgets & Noise governor:** จำกัดงบ Token/Turn และควบคุมอัตราคำขอต่อโฮสต์ (`quiet | balanced | aggressive`) พร้อม Jitter, Backoff บน 429/503 และ GET caching
-- **Untrusted-output boundary:** เปิดใช้งานเป็นค่าเริ่มต้น ป้องกัน Prompt Injection ด้วย Nonce-tagged markers
-
-### แพลตฟอร์มและส่วนขยาย
-- **LLM profiles with failover & usage telemetry:** รองรับ Anthropic Messages, OpenAI Chat Completions, **OpenAI Responses API (`/v1/responses`)**, OpenAI-compatible gateways, Bedrock gateway และ Ollama พร้อมบันทึก `llm_usage`/`llm_records` ลง PostgreSQL และยิง probe ทดสอบเชื่อมต่อจริง
-- **Optional Ghidra static analysis:** Sidecar วิเคราะห์ไบนารีผ่านเครื่องมือ `ghidra_*` (ดู [`docs/ghidra.th.md`](docs/ghidra.th.md))
-- **Chat Bridge & Notifications:** รองรับ Telegram bridge และการแจ้งเตือนผ่าน Slack, Email, Telegram, Feishu, DingTalk, WeCom และ Webhook
-- **Built-in Tools, Skills & MCP:** เครื่องมือไฟล์/เว็บในกรอบ workspace (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch`, `web_search`), ระบบ `Skill`/`list_skills` (อัปโหลด zip ได้), Live MCP (`mcp__*` ผ่าน HTTP/SSE/Stdio/Sandbox), Custom tools (`command`/`script`/`http`) และฐานความรู้ ATT&CK, CWE, WSTG
-
----
-
-## โครงสร้าง Rust Workspace
-
-โปรเจกต์ประกอบด้วย **35 Crates** (รวม **8 ไบนารี**):
-
-| หมวดหมู่ | Crates |
-| :--- | :--- |
-| **ไบนารี (8)** | `apex-cli`, `apex-runner`, `apex-egress-proxy`, `apex-exec-wrap`, `apex-mcp-bridge`, `apex-nmap`, `apex-archive-check`, `apex-evidence-verify` |
-| **เซิร์ฟเวอร์และฐานข้อมูล** | `apex-server`, `apex-db` (29 PostgreSQL migrations), `apex-config`, `apex-support` |
-| **Agent Engine** | `apex-agent`, `apex-agent-core`, `apex-agent-exec`, `apex-sidequestion`, `apex-llmpolicy`, `apex-llmpool`, `apex-llmrec` |
-| **ความปลอดภัยและ Sandbox** | `apex-intercept`, `apex-guard`, `apex-hardening`, `apex-sandbox`, `apex-egress` |
-| **ทราฟฟิกและหลักฐาน** | `apex-traffic` (MITM, HAR, SOCKS5/UDP, HookVM), `apex-evidence`, `apex-archivestore`, `apex-report` |
-| **ฐานความรู้และการเชื่อมต่อ** | `apex-knowledge`, `apex-enrich`, `apex-norma`, `apex-ghidra`, `apex-mcphttp`, `apex-chatbridge`, `apex-notify` |
-
----
-
-## เอกสารเพิ่มเติม
-
-ดูสารบัญเอกสารทั้งหมดกว่า 40 ไฟล์ได้ที่ **[`docs/README.md`](docs/README.md)** หรือเลือกอ่านเอกสารหลัก:
-- **[`INSTALL.th.md`](INSTALL.th.md)** — คู่มือการติดตั้งและการแก้ปัญหาที่พบบ่อย
-- **[`docs/ARCHITECTURE.th.md`](docs/ARCHITECTURE.th.md)** — แผนผังระดับโค้ดและ Trust boundaries
-- **[`docs/OPS.th.md`](docs/OPS.th.md)** — ลำดับความสำคัญของการตั้งค่า การสำรองข้อมูล และการหมุนเวียนกุญแจ
-- **[`docs/SANDBOX.th.md`](docs/SANDBOX.th.md)** — สถาปัตยกรรม Container Sandbox
-- **[`SECURITY.th.md`](SECURITY.th.md)** — นโยบายและโมเดลความปลอดภัย
-- **[`CONTRIBUTING.th.md`](CONTRIBUTING.th.md)** — แนวทางการร่วมพัฒนา
-- **[`RSI.th.md`](RSI.th.md)** — ระบบการเรียนรู้และปรับปรุงตนเอง (RSI)
-- **[`docs/FRONTEND_PARITY_REPORT.md`](docs/FRONTEND_PARITY_REPORT.md)** — รายงานเทียบความสอดคล้อง API/SSE ระหว่าง `web/` กับ `apex-server`
-
----
-
-## สัญญาอนุญาตและข้อจำกัดความรับผิดชอบ
-
-เผยแพร่ภายใต้สัญญาอนุญาต **Apache License 2.0** (ตามที่ระบุใน [`Cargo.toml`](Cargo.toml))
-
-**`apex` เป็นเครื่องมือด้าน Offensive Security ใช้ทดสอบเฉพาะกับระบบที่คุณเป็นเจ้าของ หรือระบบที่ได้รับอนุญาตเป็นลายลักษณ์อักษรเท่านั้น ห้ามนำไปใช้สแกน โจมตี หรือเจาะระบบของผู้อื่นโดยไม่ได้รับอนุญาต ความรับผิดชอบทางกฎหมายทั้งหมดที่เกิดจากการใช้งานเครื่องมือนี้ตกเป็นของผู้ใช้งานแต่เพียงผู้เดียว**
+ไฟล์ [LICENSE](LICENSE) มีข้อความของ GNU Affero General Public License v3 ส่วน [Cargo.toml](Cargo.toml) ระบุ `Apache-2.0` ข้อมูลสองแห่งนี้ยังขัดกันอยู่ อ่านที่มาของการนำ ARTEX มาเขียนใหม่ได้ใน [Pull Request แรกของโครงการ](https://github.com/dek1billiontoken/apex/pull/1)

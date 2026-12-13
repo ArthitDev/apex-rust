@@ -1,159 +1,76 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/apex-logo.png" width="104" alt="APEX logo">
+</p>
 
-<img src="docs/assets/apex-logo.png" width="128" alt="apex logo" />
+# APEX
 
+[ภาษาไทย](README.th.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.th.md) · [Security](SECURITY.th.md)
 
-**Autonomous, evidence-backed offensive security platform written in Rust & Next.js**
+APEX is a self-hosted, multi-agent platform for authorized security assessments. It keeps each task’s history, evidence, files and model usage together so reviewers can trace a reported finding back to its source and revisit the work later.
 
-[![CI](https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml/badge.svg)](https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml)
+The backend uses Rust and PostgreSQL. The dashboard uses Next.js 16 and React 19. APEX began as a Rust port of [ARTEX](https://github.com/BaaRai/ARTEX).
 
-[English](README.md) · [ภาษาไทย](README.th.md)
+![APEX dashboard](docs/assets/dashboard.png)
 
-[Quick Start](#quick-start) · [Architecture](#architecture) · [Workspace Crates](#workspace-crates) · [Documentation](#documentation-index) · [Security](SECURITY.th.md)
+## Reviewing a task
 
-</div>
+| Question | Where to look |
+| --- | --- |
+| What happened during the assessment? | The task timeline records activity and status changes. |
+| Which systems appear across tasks? | The asset graph groups shared inventory. The exploration graph records the history of one task. |
+| What supports a finding? | The finding links to evidence and captured exchanges for review. |
+| Where did the model budget go? | Usage records break down token consumption by task and session. |
+| Can I reopen completed work? | The archive list shows storage, progress and failures for each task. |
 
----
+Use APEX only on systems you own or have explicit permission to assess. See the [security policy](SECURITY.th.md) for reporting concerns privately.
 
-`apex` is a self-hosted, LLM-driven multi-agent offensive security platform implemented as a **35-crate Rust workspace** paired with a **Next.js 16 / React 19** web interface. Rather than wrapping a scanner in a chatbot, `apex` runs a closed-loop execution engine where a **Planner** decomposes objectives into intents, **Workers** execute real tools through a recording MITM proxy and isolated sandboxes, and every finding is anchored to verifiable assets and captured HTTP traffic.
+## Archiving and recovery
 
-<div align="center">
-  <img src="web/media/dashboard.png" alt="apex dashboard" width="860" />
-</div>
+A task archive contains a PostgreSQL snapshot, workspace files, spill files and matching transcripts. APEX stores the package locally by default or in an S3-compatible bucket. Original workspace files stay on disk. Budget space for both the source files and the archive.
 
-## Highlights
+1. **Archive a paused or finished task.** APEX writes a `.tar.gz` package, reads it back and checks its SHA-256 digest before marking it ready. The 1 GiB limit applies to the JSON snapshot.
+2. **Check the result for each task.** A queued request can still fail during processing. In a batch, the dashboard identifies items that could not enter the queue.
+3. **Restore missing files.** APEX accepts identical files and keeps files added after the backup. A conflicting file stops the restore and the error identifies its path. Save the edited copy elsewhere before retrying if you want the archived version.
+4. **Confirm recovery.** Once the database restore commits, APEX removes the archive package. A retry after a cleanup failure resumes cleanup. Older packages containing only `snapshot.json` restore database records only.
 
-- **Dual-Graph Architecture:** Separates *what exists* (a shared **Asset Graph** across tasks: `root_domain → subdomain → ip → service → app → endpoint`) from *what was tested* (a per-task **Exploration Graph**: `goal → intent → fact → finding`), connected via `exploration_anchors`.
-- **Evidence-Backed Findings:** Built-in live HTTP/HTTPS recording MITM proxy (`:8788`, on-the-fly EC P-256 CA-signed leaf certs with TCP tunnel fallback), HAR import/export, traffic tamper/rewrite hooks, and automated vulnerability retesting tie every finding and evidence quote to raw captured requests and responses.
-- **Guardrails & Human-in-the-Loop:** Tool-call interception (`string`, `regex`, and `argv` prefix rules), target/scope gates, egress proxy isolation, per-task/per-intent token and turn budgets, noise governor (`quiet | balanced | aggressive`), and nonce-tagged untrusted-output boundaries against prompt injection.
-- **Multi-Provider LLM Pool & Failover:** Supports Anthropic Messages, OpenAI Chat Completions, **OpenAI Responses API (`/v1/responses`)**, OpenAI-compatible gateways, AWS Bedrock gateways, and local Ollama with multi-LLM worker rotation, live provider probing, cache affinity, and non-blocking PostgreSQL `llm_usage` / `llm_records` persistence.
-- **Extensible Tooling & Integrations:** Workspace-confined built-in tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch`, `web_search`), dynamic `Skill` / `list_skills` loading (with zip upload), live MCP HTTP/SSE/Stdio/Sandbox tools (`mcp__*`), custom `command`/`script`/`http` tools, Ghidra sidecar, Nmap wrapper, Chat Bridge (Telegram), and multi-channel notifications (Slack, Email, Telegram, Feishu, DingTalk, WeCom, Webhook).
+The [storage guide](docs/operations/task-archive-storage.th.md) covers S3 configuration, file restrictions and recovery after interruption.
 
----
+## Verifying changes
 
-## Architecture
+Run the following checks from the repository root. The Rust workspace uses edition 2024. The web tests require Node.js 20 or newer and npm.
 
-<div align="center">
-  <img src="docs/assets/dual-graph-architecture.jpg" alt="apex Dual-Graph Architecture" width="860" />
-</div>
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- **Rust toolchain** (edition `2024`)
-- **Node.js 20+** and `npm` (for the Next.js Web UI in `web/`)
-- **PostgreSQL 15+** (for persistent state and dual-graph storage)
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/dek1billiontoken/apex.git
-cd apex
+```sh
+cargo test -p apex-server --lib task_archives::
 ```
 
-### 2. Build the Rust workspace
+The integration suite creates and drops temporary databases on a dedicated PostgreSQL test instance. Set `APEX_TEST_DATABASE_URL` to a test role with permission to create databases. Without that variable the database tests skip.
 
-```bash
-cargo build --workspace
+```sh
+cargo test -p apex-server --test pg_server task_archive_file_
 ```
 
-### 3. Run the `apex` server & recording proxy
+For the optional S3 round trip, configure a disposable bucket on a loopback S3 endpoint using the storage guide. Set `APEX_TEST_LOCAL_S3=1` and run the `task_archive_s3_workspace_round_trip` test in `pg_server`.
 
-```bash
-cargo run -p apex-cli -- \
-  --addr 127.0.0.1:8787 \
-  --proxy 127.0.0.1:8788 \
-  --data ./data
-```
-
-Common CLI options (`cargo run -p apex-cli -- --help`):
-- `--addr <HOST:PORT>` — Web/API listen address (default `127.0.0.1:8787`; shorthand `:8787` normalizes to `0.0.0.0:8787`)
-- `--proxy <HOST:PORT>` — Recording MITM proxy address (default `127.0.0.1:8788`; shorthand `:8788` normalizes to `0.0.0.0:8788`)
-- `--data <DIR>` — Persistent data directory
-- `--exec-uid <UID>` / `--exec-gid <GID>` — Unprivileged execution identity for isolation
-- `--shared-browser` — Enable live-view shared browser with operator take-over
-- `--dev-insecure-no-isolation` — Disable execution isolation for local development only
-- `--rotate-secrets` — Rotate stored encryption keys
-- `--export-egress-guard-scope` — Export egress-guard scope rules
-
-### 4. Run the Web UI (development)
-
-```bash
+```sh
 cd web
-npm install
-npm run dev
-```
-
-Open `http://localhost:3000` (or `http://127.0.0.1:8787` when served from the backend).
-
-### 5. Run with Docker Compose & HTTP Goal E2E Verification
-
-```bash
-docker compose up -d --build
-
-# Verify end-to-end HTTP bound-traffic -> prove_goal flow against a running stack
-./scripts/verify-http-goal.sh
-```
-
-### 6. Run tests
-
-GitHub Actions CI (`.github/workflows/ci.yml`) runs the Rust workspace checks, HTTP goal integration harness, Web UI tests, and Docker Compose / script syntax validation on every push and pull request.
-
-```bash
-# Rust workspace & HTTP goal E2E integration tests
-cargo test --workspace
-cargo test -p apex-server --test http_goal_flow
-
-# Web UI lint, i18n, and test suites
-cd web
-npm run check
+npm ci
 npm run test:i18n
-npm run test:auth
-npm run test:reducers
+node --import ./scripts/register-alias.mjs --test src/lib/api-compat.test.mjs
+npx playwright install chromium
+npm run test:e2e
 ```
 
----
+Playwright starts a local web server and uses synthetic API responses for the sign-in and language tests. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chromium binary.
 
-## Workspace Crates
+## Code and documentation
 
-`apex` is organized into **35 Rust crates** (including **8 binaries**):
+| Area | Entry point |
+| --- | --- |
+| Architecture and data model | [Architecture guide](docs/architecture/ARCHITECTURE.th.md) · [PostgreSQL schema](crates/apex-db/schema.sql) |
+| Archive lifecycle | [Job manager](crates/apex-server/src/task_archives.rs) · [File handling](crates/apex-server/src/task_archives/workspace.rs) · [Object storage](crates/apex-archivestore) |
+| Dashboard and API compatibility | [Web client](web/src) · [Response adapters](web/src/lib/api-compat.ts) · [API audit](docs/architecture/FRONTEND_PARITY_REPORT.md) |
+| Test coverage | [PostgreSQL tests](crates/apex-server/tests/pg_server.rs) · [Browser tests](web/e2e) · [CI workflow](.github/workflows/ci.yml) |
 
-| Category | Crates |
-| :--- | :--- |
-| **Binaries (8)** | `apex-cli`, `apex-runner`, `apex-egress-proxy`, `apex-exec-wrap`, `apex-mcp-bridge`, `apex-nmap`, `apex-archive-check`, `apex-evidence-verify` |
-| **Core Server & DB** | `apex-server`, `apex-db` (29 PostgreSQL migrations), `apex-config`, `apex-support` |
-| **Agent Engine** | `apex-agent`, `apex-agent-core`, `apex-agent-exec`, `apex-sidequestion`, `apex-llmpolicy`, `apex-llmpool`, `apex-llmrec` |
-| **Safety & Isolation** | `apex-intercept`, `apex-guard`, `apex-hardening`, `apex-sandbox`, `apex-egress` |
-| **Traffic & Evidence** | `apex-traffic` (MITM, HAR, SOCKS5/UDP, rewrite & tamper HookVM), `apex-evidence`, `apex-archivestore`, `apex-report` |
-| **Knowledge & Integrations** | `apex-knowledge` (ATT&CK, CWE, WSTG), `apex-enrich`, `apex-norma`, `apex-ghidra`, `apex-mcphttp`, `apex-chatbridge`, `apex-notify` |
+## License and attribution
 
----
-
-## Documentation Index
-
-Full documentation is maintained in Thai (`.th.md`). See [`docs/README.md`](docs/README.md) for the complete categorized index.
-
-### Core Guides
-- **[README (ภาษาไทย)](README.th.md)** — Full Thai project overview & engine walkthrough
-- **[Installation Guide](INSTALL.th.md)** — Setup, configuration, and troubleshooting
-- **[Architecture](docs/ARCHITECTURE.th.md)** — Code-level architecture and trust boundaries
-- **[Operations](docs/OPS.th.md)** — Configuration precedence, backups, and secret rotation
-- **[Security](SECURITY.th.md)** — Security model, threat boundaries, and reporting
-- **[Contributing](CONTRIBUTING.th.md)** — Contribution workflow and coding standards
-- **[RSI Lessons](RSI.th.md)** — Recursive self-improvement and lesson lifecycle
-- **[Frontend-Backend API Parity Report](docs/FRONTEND_PARITY_REPORT.md)** — Full route, payload, SSE, and branding parity matrix (`web/` vs `apex-server`)
-
-### Module Guides
-- **[`egress-guard/`](egress-guard/README.th.md)** · **[`hardening/`](hardening/README.th.md)** · **[`knowledge/`](knowledge/README.th.md)** · **[`sidequestion/`](sidequestion/README.th.md)** · **[`wordlists/`](wordlists/README.th.md)**
-- **[`scripts/benchmark/`](scripts/benchmark/README.th.md)** · **[`scripts/sql/`](scripts/sql/README.th.md)** · **[`scripts/submission_review/`](scripts/submission_review/README.th.md)**
-
----
-
-## License & Legal Notice
-
-Licensed under the **Apache License 2.0** (as declared in [`Cargo.toml`](Cargo.toml)).
-
-**Disclaimer:** `apex` is an offensive security tool intended strictly for authorized security testing on systems you own or have explicit written permission to test. Unauthorized scanning, exploitation, or access is illegal. All legal responsibility rests solely with the operator.
+The repository’s [LICENSE](LICENSE) contains the GNU Affero General Public License v3. The workspace metadata in [Cargo.toml](Cargo.toml) declares `Apache-2.0`. These declarations conflict. See the [original port discussion](https://github.com/dek1billiontoken/apex/pull/1) for project history.

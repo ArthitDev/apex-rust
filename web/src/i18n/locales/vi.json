@@ -98,6 +98,7 @@
   "{count} selected request(s) were not decided and stay pending:": "{count} yêu cầu đã chọn chưa được quyết định và vẫn đang chờ:",
   "{count} tasks": "{count} tác vụ",
   "{count} tasks are not yet categorized.": "Còn {count} tác vụ chưa được phân loại.",
+  "{count} tasks could not be archived": "Không lưu trữ được {count} tác vụ",
   "{count} tasks could not be archived: {details}": "Không lưu trữ được {count} tác vụ: {details}",
   "{count} tasks could not be moved: {details}": "Không di chuyển được {count} tác vụ: {details}",
   "{count} tasks could not be moved: {details} and more": "Không di chuyển được {count} tác vụ: {details} và các mục khác",

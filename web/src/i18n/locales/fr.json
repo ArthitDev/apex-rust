@@ -98,6 +98,7 @@
   "{count} selected request(s) were not decided and stay pending:": "{count} requête(s) sélectionnée(s) n'ont pas été tranchées et restent en attente :",
   "{count} tasks": "{count} tâches",
   "{count} tasks are not yet categorized.": "{count} tâches ne sont pas encore catégorisées.",
+  "{count} tasks could not be archived": "{count} tâches n'ont pas pu être archivées",
   "{count} tasks could not be archived: {details}": "{count} tâches n'ont pas pu être archivées : {details}",
   "{count} tasks could not be moved: {details}": "{count} tâches n'ont pas pu être déplacées : {details}",
   "{count} tasks could not be moved: {details} and more": "{count} tâches n'ont pas pu être déplacées : {details} et d'autres",
