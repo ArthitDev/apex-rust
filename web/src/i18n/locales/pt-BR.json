@@ -98,6 +98,7 @@
   "{count} selected request(s) were not decided and stay pending:": "{count} solicitação(ões) selecionada(s) não foi(ram) decidida(s) e permanece(m) pendente(s):",
   "{count} tasks": "{count} tarefas",
   "{count} tasks are not yet categorized.": "{count} tarefas ainda não estão categorizadas.",
+  "{count} tasks could not be archived": "não foi possível arquivar {count} tarefas",
   "{count} tasks could not be archived: {details}": "não foi possível arquivar {count} tarefas: {details}",
   "{count} tasks could not be moved: {details}": "não foi possível mover {count} tarefas: {details}",
   "{count} tasks could not be moved: {details} and more": "não foi possível mover {count} tarefas: {details} e mais",

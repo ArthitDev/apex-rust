@@ -98,6 +98,7 @@
   "{count} selected request(s) were not decided and stay pending:": "Seçili {count} istek karara bağlanmadı ve beklemede kalıyor:",
   "{count} tasks": "{count} görev",
   "{count} tasks are not yet categorized.": "{count} görev henüz kategorilendirilmedi.",
+  "{count} tasks could not be archived": "{count} görev arşivlenemedi",
   "{count} tasks could not be archived: {details}": "{count} görev arşivlenemedi: {details}",
   "{count} tasks could not be moved: {details}": "{count} görev taşınamadı: {details}",
   "{count} tasks could not be moved: {details} and more": "{count} görev taşınamadı: {details} ve diğerleri",

@@ -6,6 +6,7 @@ import {
   normalizeActivityHistoryResp,
   normalizeActivityResp,
   normalizeArchiveBatch,
+  summarizeArchiveBatch,
   normalizeAssetsList,
   normalizeAudit,
   normalizeChangePasswordResp,
@@ -209,6 +210,19 @@ test("assets, workspace, traffic, hooks, notify, llmRecords, python, commands, l
 
   const batch = normalizeArchiveBatch([{ id: "1", ok: true }]);
   assert.equal(batch.items.length, 1);
+});
+
+test("archive batches count omitted rows and preserve explicit failures", () => {
+  const failed = { id: "2", ok: false, queued: false, error: "busy" };
+  const batch = normalizeArchiveBatch({ items: [{ id: "1", ok: true, queued: true }, failed] });
+  assert.deepEqual(batch.items[1], failed);
+  assert.deepEqual(summarizeArchiveBatch(batch, 2), { succeeded: 1, failed: 1 });
+  const malformed = normalizeArchiveBatch([null, {}, { error: "bad" }]);
+  assert.deepEqual(summarizeArchiveBatch(malformed, 3), { succeeded: 0, failed: 3 });
+  const rustRows = normalizeArchiveBatch([{ id: 81, task_id: 42, state: "restoring" }]);
+  assert.deepEqual(rustRows.items, [{ id: "42", archive_id: 81, ok: true, queued: true }]);
+  assert.deepEqual(summarizeArchiveBatch(rustRows, 2), { succeeded: 1, failed: 1 });
+  assert.deepEqual(summarizeArchiveBatch(rustRows, 1), { succeeded: 1, failed: 0 });
 });
 
 test("normalizeChangePasswordResp handles both Rust { token } and legacy { ok }", () => {

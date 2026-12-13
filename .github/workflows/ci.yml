@@ -95,6 +95,11 @@ jobs:
           npx next typegen
           npx tsc --noEmit
 
+      - name: Test login UI in Chromium
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   scripts-and-compose:
     name: Scripts & Docker Compose Validation
     runs-on: ubuntu-latest

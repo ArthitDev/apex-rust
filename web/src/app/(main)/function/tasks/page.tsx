@@ -123,6 +123,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { summarizeArchiveBatch } from "@/lib/api-compat";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
@@ -675,18 +676,20 @@ export default function TasksPage() {
   const archiveSelectedTasks = React.useCallback(async () => {
     if (archivableTaskIDs.length === 0) return;
     const result = await api.archiveTasks(archivableTaskIDs);
-    const succeeded = result.items.filter((item) => item.ok);
+    const { succeeded, failed: failedCount } = summarizeArchiveBatch(result, archivableTaskIDs.length);
     const failed = result.items.filter((item) => !item.ok);
-    if (succeeded.length > 0) toast.success(t("Queued {count} tasks for archiving", { count: succeeded.length }));
-    if (failed.length > 0) {
+    if (succeeded > 0) toast.success(t("Queued {count} tasks for archiving", { count: succeeded }));
+    if (failedCount > 0) {
       toast.error(
-        t("{count} tasks could not be archived: {details}", {
-          count: failed.length,
-          details: failed
-            .slice(0, 3)
-            .map((item) => `#${item.id} (${item.error || t("state changed")})`)
-            .join("; "),
-        }),
+        failed.length > 0
+          ? t("{count} tasks could not be archived: {details}", {
+              count: failedCount,
+              details: failed
+                .slice(0, 3)
+                .map((item) => `#${item.id} (${item.error || t("state changed")})`)
+                .join("; "),
+            })
+          : t("{count} tasks could not be archived", { count: failedCount }),
       );
     }
     dispatch({ type: "selection/cleared" });
@@ -1783,8 +1786,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               ],
             }
           : await api.restoreTaskArchives(items.map((archive) => archive.id));
-      const succeeded = result.items.filter((item) => item.ok).length;
-      const failed = result.items.length - succeeded;
+      const { succeeded, failed } = summarizeArchiveBatch(result, items.length);
       for (const item of result.items) {
         const archiveID = Number(item.archive_id ?? item.id);
         if (item.ok && Number.isSafeInteger(archiveID) && archiveID > 0) pendingRestoreIDs.current.add(archiveID);
@@ -1812,8 +1814,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               ],
             }
           : await api.deleteTaskArchives(items.map((archive) => archive.id));
-      const succeeded = result.items.filter((item) => item.ok).length;
-      const failed = result.items.length - succeeded;
+      const { succeeded, failed } = summarizeArchiveBatch(result, items.length);
       if (succeeded > 0) toast.success(t("Queued {count} archives for permanent deletion", { count: succeeded }));
       if (failed > 0) toast.error(t("{count} archives could not be deleted", { count: failed }));
       afterAction();

@@ -1,5 +1,19 @@
 # Frontend-to-Backend API Parity Report (`web/` vs `crates/apex-server/`)
 
+## Current Source Audit (`61c3ca8`, 2026-12-13)
+
+Focused follow-up for password change and task archive pagination/batch handling; the rest of this report remains the historical `c16be4f` snapshot.
+
+| Area | Client contract | Server source and observed shape | Parity |
+| --- | --- | --- | --- |
+| Password change | `web/src/lib/api.ts` sends both `old_password` and `current_password`, plus `new_password`; `normalizeChangePasswordResp` accepts `{ ok, token }` (`web/src/lib/api-compat.ts`). | `crates/apex-server/src/auth.rs` resolves `current_password` with `old_password` fallback, returns 403 for an incorrect current password, then returns `{ ok: true, token }`. Route is mounted in `crates/apex-server/src/router.rs`. | Request/response and wrong-password status align. |
+| Archive list pagination | `api.taskArchives` sends `page`, `size`, optional `q`/`state`, then normalizes `{ items, total, page, size }` (api.ts, api-compat.ts). | `handlers/tasks.rs::TaskArchivesQuery` accepts page/size (legacy limit too), q/state; defaults and clamps page size, calls DB listing and returns its page object. `/api/task-archives` mounted in router.rs. | Pagination and filtering align; client adapter also accepts legacy arrays. |
+| Archive batch operations | `api.ts` sends both `ids` and operation-specific aliases; `normalizeArchiveBatch` accepts `{ items }` or a bare array. UI expects per-item `ok`/`error` (`types.ts::ArchiveBatchItem`). | `handlers/tasks.rs` batch archive/restore/delete handlers deserialize only `ids`, loop and append successful queue results, silently discard each error, then return a bare success-only array. Matching routes are mounted in `router.rs`. | At the baseline, Rust records lacked the expected `ok` flag. The updated client recognizes queued records by archive and task IDs and compares the success count with the requested count. The server still omits individual failure reasons. |
+
+---
+
+## Historical audit
+
 - **Initial Audit Branch**: `feat/frontend-api-parity` (base `main` @ `1c19e13`, merged via PR #8)
 - **Refreshed Against**: `main` @ `c16be4f` (2026-12-12, post-PR #12–#14)
 - **Audit Scope**: Full 1-to-1 comparison of every HTTP/SSE call site in `web/src/lib/api.ts`, `web/src/lib/api-fetch.ts`, `web/src/lib/side-questions.ts`, `web/src/hooks/`, `web/src/app/`, and `web/src/components/` against all mounted routes in `crates/apex-server/src/router.rs` and handler implementations in `crates/apex-server/src/handlers/**`, `auth.rs`, `chatbridge_api.rs`, `chatupload.rs`, `conversations.rs`, and `broadcast.rs`.
