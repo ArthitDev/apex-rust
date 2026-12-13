@@ -10,7 +10,7 @@ APEX is a self-hosted, multi-agent platform for authorized security assessments.
 
 The backend uses Rust and PostgreSQL. The dashboard uses Next.js 16 and React 19. APEX began as a Rust port of [ARTEX](https://github.com/BaaRai/ARTEX).
 
-![APEX dashboard](web/media/dashboard.png)
+![APEX dashboard](docs/assets/dashboard.png)
 
 ## Reviewing a task
 
@@ -33,7 +33,7 @@ A task archive contains a PostgreSQL snapshot, workspace files, spill files and 
 3. **Restore missing files.** APEX accepts identical files and keeps files added after the backup. A conflicting file stops the restore and the error identifies its path. Save the edited copy elsewhere before retrying if you want the archived version.
 4. **Confirm recovery.** Once the database restore commits, APEX removes the archive package. A retry after a cleanup failure resumes cleanup. Older packages containing only `snapshot.json` restore database records only.
 
-The [storage guide](docs/task-archive-storage.th.md) covers S3 configuration, file restrictions and recovery after interruption.
+The [storage guide](docs/operations/task-archive-storage.th.md) covers S3 configuration, file restrictions and recovery after interruption.
 
 ## Verifying changes
 
@@ -66,9 +66,9 @@ Playwright starts a local web server and uses synthetic API responses for the si
 
 | Area | Entry point |
 | --- | --- |
-| Architecture and data model | [Architecture guide](docs/ARCHITECTURE.th.md) · [PostgreSQL schema](crates/apex-db/schema.sql) |
+| Architecture and data model | [Architecture guide](docs/architecture/ARCHITECTURE.th.md) · [PostgreSQL schema](crates/apex-db/schema.sql) |
 | Archive lifecycle | [Job manager](crates/apex-server/src/task_archives.rs) · [File handling](crates/apex-server/src/task_archives/workspace.rs) · [Object storage](crates/apex-archivestore) |
-| Dashboard and API compatibility | [Web client](web/src) · [Response adapters](web/src/lib/api-compat.ts) · [API audit](docs/FRONTEND_PARITY_REPORT.md) |
+| Dashboard and API compatibility | [Web client](web/src) · [Response adapters](web/src/lib/api-compat.ts) · [API audit](docs/architecture/FRONTEND_PARITY_REPORT.md) |
 | Test coverage | [PostgreSQL tests](crates/apex-server/tests/pg_server.rs) · [Browser tests](web/e2e) · [CI workflow](.github/workflows/ci.yml) |
 
 ## License and attribution

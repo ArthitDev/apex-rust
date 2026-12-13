@@ -66,4 +66,4 @@ APEX เป็นเครื่องมือด้าน Offensive Security �
 ## การหมุนเวียนกุญแจและการเริ่มระบบแบบ Fail-Closed
 
 - **Fail-closed startup:** ระบบจะปรับสิทธิ์ของไดเรกทอรี Key เป็น `0700` ทุกครั้งที่เริ่มทำงาน จากนั้นตรวจสอบผ่าน `IsolationSelfTest` ว่า `keys/`, `jwt.key`, `secret.key` และ `config.json` ไม่สามารถถูกอ่านได้โดย Executor UID หากการตรวจสอบไม่ผ่าน เซิร์ฟเวอร์จะปฏิเสธการเริ่มทำงานทันที เว้นแต่จะตั้งค่า `APEX_ALLOW_UNISOLATED=1` อย่างชัดเจน
-- **Secret rotation:** ใช้สคริปต์ `scripts/rotate-secrets.sh` (ดูรายละเอียดใน [docs/OPS.th.md](docs/OPS.th.md)) เพื่อหมุนเวียน `jwt.key` และ `secret.key` แบบ Atomic เข้ารหัสความลับทั้งหมดในฐานข้อมูลใหม่ภายใน Transaction เดียว และยกเลิก JWT Sessions ที่ใช้งานอยู่ทั้งหมด
+- **Secret rotation:** ใช้สคริปต์ `scripts/rotate-secrets.sh` (ดูรายละเอียดใน [docs/operations/OPS.th.md](docs/operations/OPS.th.md)) เพื่อหมุนเวียน `jwt.key` และ `secret.key` แบบ Atomic เข้ารหัสความลับทั้งหมดในฐานข้อมูลใหม่ภายใน Transaction เดียว และยกเลิก JWT Sessions ที่ใช้งานอยู่ทั้งหมด

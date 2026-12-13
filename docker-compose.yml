@@ -97,7 +97,7 @@ services:
   apex-runner:
     build:
       context: .
-      dockerfile: Dockerfile.runner
+      dockerfile: deploy/docker/Dockerfile.runner
       args:
         APEX_VERSION: ${APEX_VERSION:-dev}
     image: apex-runner:local
@@ -130,14 +130,14 @@ services:
   apex-worker:
     build:
       context: .
-      dockerfile: Dockerfile.worker
+      dockerfile: deploy/docker/Dockerfile.worker
     image: apex-worker:local
     profiles: ["build-only"]
 
   apex-egress-proxy:
     build:
       context: .
-      dockerfile: Dockerfile.egress-proxy
+      dockerfile: deploy/docker/Dockerfile.egress-proxy
     image: apex-egress-proxy:local
     profiles: ["build-only"]
 

@@ -10,7 +10,7 @@ APEX เป็นแพลตฟอร์มที่ติดตั้งบน
 
 ฝั่งเซิร์ฟเวอร์พัฒนาด้วย Rust และจัดเก็บข้อมูลใน PostgreSQL ส่วนแดชบอร์ดใช้ Next.js 16 และ React 19 โครงการนี้เริ่มจากการนำ [ARTEX](https://github.com/BaaRai/ARTEX) มาเขียนใหม่ด้วย Rust
 
-![แดชบอร์ด APEX](web/media/dashboard.png)
+![แดชบอร์ด APEX](docs/assets/dashboard.png)
 
 ## ตรวจงานย้อนหลัง
 
@@ -33,7 +33,7 @@ APEX เป็นแพลตฟอร์มที่ติดตั้งบน
 3. **กู้ไฟล์ที่หายไป** ระบบจะข้ามไฟล์ที่เนื้อหาตรงกันและเก็บไฟล์ที่เพิ่มภายหลังไว้ หากชื่อซ้ำแต่เนื้อหาต่างกัน ระบบจะหยุดและแจ้งตำแหน่งไฟล์ หากต้องการใช้ฉบับในแพ็กเกจ ให้ย้ายไฟล์ที่แก้ไขไปเก็บที่อื่นก่อนลองใหม่
 4. **ตรวจผลหลังการกู้คืน** เมื่อฐานข้อมูลยืนยันการกู้คืนแล้ว ระบบจะลบแพ็กเกจ หากลบไม่สำเร็จ การลองใหม่จะดำเนินการต่อเฉพาะขั้นตอนที่ค้างอยู่ แพ็กเกจเก่าที่มีเพียง `snapshot.json` กู้คืนได้เฉพาะข้อมูลในฐานข้อมูล
 
-รายละเอียดการตั้งค่า S3 ประเภทไฟล์ที่รองรับ และการกู้คืนเมื่องานหยุดกลางทางอยู่ใน [คู่มือจัดเก็บ Task Archive](docs/task-archive-storage.th.md)
+รายละเอียดการตั้งค่า S3 ประเภทไฟล์ที่รองรับ และการกู้คืนเมื่องานหยุดกลางทางอยู่ใน [คู่มือจัดเก็บ Task Archive](docs/operations/task-archive-storage.th.md)
 
 ## ทดสอบการเปลี่ยนแปลง
 
@@ -66,9 +66,9 @@ Playwright เปิดเว็บเซิร์ฟเวอร์ในเค
 
 | ส่วนที่สนใจ | จุดเริ่มต้น |
 | --- | --- |
-| สถาปัตยกรรมและข้อมูล | [คู่มือสถาปัตยกรรม](docs/ARCHITECTURE.th.md) · [โครงสร้าง PostgreSQL](crates/apex-db/schema.sql) |
+| สถาปัตยกรรมและข้อมูล | [คู่มือสถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md) · [โครงสร้าง PostgreSQL](crates/apex-db/schema.sql) |
 | การเก็บและกู้คืนงาน | [ตัวจัดการงาน](crates/apex-server/src/task_archives.rs) · [การจัดการไฟล์](crates/apex-server/src/task_archives/workspace.rs) · [Object Storage](crates/apex-archivestore) |
-| แดชบอร์ดและ API | [โค้ดหน้าเว็บ](web/src) · [ตัวแปลงคำตอบจาก API](web/src/lib/api-compat.ts) · [รายงานตรวจ API](docs/FRONTEND_PARITY_REPORT.md) |
+| แดชบอร์ดและ API | [โค้ดหน้าเว็บ](web/src) · [ตัวแปลงคำตอบจาก API](web/src/lib/api-compat.ts) · [รายงานตรวจ API](docs/architecture/FRONTEND_PARITY_REPORT.md) |
 | การทดสอบ | [PostgreSQL](crates/apex-server/tests/pg_server.rs) · [เบราว์เซอร์](web/e2e) · [ขั้นตอน CI](.github/workflows/ci.yml) |
 
 ## สัญญาอนุญาตและที่มา

@@ -16,13 +16,13 @@
 
 ## ขอบเขตการประมวลผลที่อิมพลีเมนต์แล้ว
 
-[การตั้งค่า Compose](../docker-compose.yml) และ
-[สัญญาโหมด Sandbox](../sandbox/types.go) ใน main กำหนดค่าเริ่มต้นเป็น `APEX_SANDBOX=required`
+[การตั้งค่า Compose](../../docker-compose.yml) และ
+`สัญญาโหมด Sandbox` ใน main กำหนดค่าเริ่มต้นเป็น `APEX_SANDBOX=required`
 โหมด `off` เป็นโหมดลดระดับความสามารถ (degraded mode) ที่แจ้งเตือนอย่างชัดเจน ไม่ใช่ fallback เมื่อ Docker ล้มเหลว
 ตัว panel จะยืนยันตัวตนกับ `apex-runner` และ runner จะควบคุม Docker ผ่าน socket ของมัน
 ตัว worker จะไม่ได้รับทั้ง socket นั้นและ bearer token ของ runner
 
-สำหรับแต่ละงาน [DockerBackend](../sandbox/docker.go) จะสร้าง:
+สำหรับแต่ละงาน `DockerBackend` จะสร้าง:
 
 - Worker container หนึ่งตัวสำหรับการรันคำสั่งของงานนั้น รวมถึง logical worker ที่ทำงานพร้อมกัน โดยรันด้วย UID/GID 10001, root filesystem แบบอ่านอย่างเดียว (read-only), ตัด capabilities ทั้งหมด, ตั้งค่า no-new-privileges, มี workspace ของงาน และ tmpfs ที่มีขอบเขตจำกัด
   พื้นฐานใน main จะ mount เฉพาะ workspace ส่วน PR #596 ที่รอรวมจะเพิ่มการ mount เฉพาะ public CA bundle แบบอ่านอย่างเดียวเข้าไปด้วย
@@ -36,7 +36,7 @@ HTTP/WebFetch ของ panel ใช้การตรวจสอบขอบ�
 
 | ด้าน | การอิมพลีเมนต์ใน main | ขอบเขตการตรวจรับที่ยังเหลืออยู่ |
 | --- | --- | --- |
-| Runner API | health, exec, kill และ delete ที่ยืนยันตัวตนด้วย Bearer; ส่ง structured argv, cwd, filtered environment, timeout และฟิลด์ขอบเขต | นี่คือ API จริงใน [runner.go](../sandbox/runner.go) และ [types.go](../sandbox/types.go) ไม่ใช่ API นโยบาย/ความสามารถ/เซสชันแบบแบ่งเวอร์ชันตามข้อเสนอเก่า |
+| Runner API | health, exec, kill และ delete ที่ยืนยันตัวตนด้วย Bearer; ส่ง structured argv, cwd, filtered environment, timeout และฟิลด์ขอบเขต | นี่คือ API จริงใน `runner.go` และ `types.go` ไม่ใช่ API นโยบาย/ความสามารถ/เซสชันแบบแบ่งเวอร์ชันตามข้อเสนอเก่า |
 | Admission | การตรวจสอบในโหมด required จะล้มเหลวหากไม่มี runner/Docker ที่ใช้งานได้ ไม่มีการ fallback ไปรันบน host โดยอัตโนมัติ | วินิจฉัยกรณีขาด image, credentials, เครือข่าย และ host capabilities ที่มีผลจริง การเริ่มต้นสำเร็จเพียงอย่างเดียวไม่ได้รับรองคุณสมบัติการแยกส่วนทุกประการ |
 | ขีดจำกัด Worker | หน่วยความจำ 2 GiB, 2 CPUs, จำกัด PID 512; ผลลัพธ์ของ exec ถูกจำกัดขนาดโดย runner | การตั้งค่าเป็นระดับ container ที่ใช้ร่วมกันระหว่างการรันภายในงานเดียวกัน ไม่ใช่งบประมาณเครือข่ายตลอดทั้งงานหรือการนับรวมของงาน panel/MCP |
 | ขีดจำกัด Proxy | หน่วยความจำ 256 MiB, 0.5 CPU, จำกัด PID 128 | แยกคิดต้นทุนของ proxy ต่างหาก พฤติกรรมเมื่อ audit/network อิ่มตัวหรือล้มเหลวยังต้องการสัญญาที่ชัดเจน |
@@ -55,15 +55,15 @@ HTTP/WebFetch ของ panel ใช้การตรวจสอบขอบ�
 
 การลบทั้ง container จะยุติการรันอื่นๆ ในงานเดียวกันด้วย แต่ยังคงรักษา workspace ของงานไว้และไม่ยุ่งกับ worker ของงานอื่น การ Pause/Kill สามารถใช้การสแกน process ตาม UID และเก็บ proxy/network ไว้ได้ ส่วนเส้นทางการลบ (deletion) เป็นการดำเนินการคนละแบบ อย่านำการทดสอบการทำความสะอาด process มาอ้างว่าทุก proxy tunnel ที่มีอยู่จะถูกเพิกถอนพร้อมกันทันทีเมื่อแก้ไขขอบเขต การเพิกถอนขอบเขต, ช่องทางที่เปิดค้างไว้นาน และความล้มเหลวของ control-plane/policy ยังคงเป็นกรณีทดสอบที่ต้องแยกต่างหาก
 
-การทดสอบถดถอยที่เกี่ยวข้อง: [exec cleanup](../sandbox/exec_cleanup_test.go),
-[concurrency](../sandbox/exec_concurrency_test.go),
-[delete/kill retry](../sandbox/docker_cleanup_test.go),
-[real Docker containment](../sandbox/docker_e2e_test.go) และ
-[การอิมพลีเมนต์ exec wrapper](../cmd/apex-exec-wrap/main.go)
+การทดสอบถดถอยที่เกี่ยวข้อง: `exec cleanup`,
+`concurrency`,
+`delete/kill retry`,
+`real Docker containment` และ
+`การอิมพลีเมนต์ exec wrapper`
 
 ## ความเข้ากันได้และการรับรอง (Qualification)
 
-รักษาเป้าหมายการ build ของ controller ทั้ง 5 เป้าหมายและ container build สำหรับ Linux amd64/arm64 ใน [release workflow](../.github/workflows/release.yml) ไว้ สิ่งเหล่านี้คือสัญญาการ build ไม่ใช่หลักฐานการแยกส่วนแบบ native บน Windows/macOS ตัว Linux container บน Desktop/VM/remote daemon จะรันเครื่องมือของ Linux ดังนั้นการแชร์โฮสต์, credentials, mounts, เครือข่าย, การรีสตาร์ท/เพิกถอน และขีดจำกัดที่มีผลจริงต้องมีการทดสอบแยกต่างหาก
+รักษาเป้าหมายการ build ของ controller ทั้ง 5 เป้าหมายและ container build สำหรับ Linux amd64/arm64 ใน `release workflow` ไว้ สิ่งเหล่านี้คือสัญญาการ build ไม่ใช่หลักฐานการแยกส่วนแบบ native บน Windows/macOS ตัว Linux container บน Desktop/VM/remote daemon จะรันเครื่องมือของ Linux ดังนั้นการแชร์โฮสต์, credentials, mounts, เครือข่าย, การรีสตาร์ท/เพิกถอน และขีดจำกัดที่มีผลจริงต้องมีการทดสอบแยกต่างหาก
 
 ผลลัพธ์ Docker บน cc01 x86_64 ก่อนหน้านี้เป็นหลักฐานที่มีประโยชน์เฉพาะสำหรับ branch ที่ทดสอบ ไม่ใช่การรับรองสำหรับ ARM64/Desktop/fleet การอัปเดตเอกสารไม่ได้ขยายตารางการรองรับนั้น การเปรียบเทียบ Kernel/VM และการออกแบบโควตาพื้นที่เก็บข้อมูลไม่ได้ขยายความในฉบับปรับปรุงนี้ และไม่มีการอ้างสิทธิ์การรับประกันใหม่ในส่วนเหล่านั้น
 
