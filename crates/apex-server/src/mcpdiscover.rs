@@ -685,7 +685,7 @@ mod tests {
             command: "sh".to_string(),
             args: vec![
                 "-c".to_string(),
-                r#"printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping tool","inputSchema":{"type":"object"}}]}}\n'"#.to_string(),
+                r#"cat >/dev/null; printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"Ping tool","inputSchema":{"type":"object"}}]}}\n'"#.to_string(),
             ],
             env: HashMap::new(),
             timeout: Duration::from_secs(5),
