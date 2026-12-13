@@ -123,7 +123,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { summarizeArchiveBatch } from "@/lib/api-compat";
+import { failedArchiveBatchItems, summarizeArchiveBatch } from "@/lib/api-compat";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
@@ -1771,6 +1771,19 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     onChanged();
   }, [load, onChanged]);
 
+  function reportArchiveFailures(
+    message: string,
+    result: Parameters<typeof failedArchiveBatchItems>[0],
+    items: TaskArchive[],
+  ) {
+    const failures = failedArchiveBatchItems(result, items.map((archive) => archive.id));
+    const details = failures
+      .slice(0, 3)
+      .map(({ id, error }) => `#${id}${error ? ` (${error})` : ""}`)
+      .join("; ");
+    toast.error(details ? `${message}: ${details}` : message);
+  }
+
   async function restoreMany(items: TaskArchive[]) {
     try {
       const result =
@@ -1792,10 +1805,16 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         if (item.ok && Number.isSafeInteger(archiveID) && archiveID > 0) pendingRestoreIDs.current.add(archiveID);
       }
       if (succeeded > 0) toast.success(t("Queued {count} tasks for restore", { count: succeeded }));
-      if (failed > 0) toast.error(t("{count} tasks could not be restored", { count: failed }));
+      if (failed > 0) {
+        reportArchiveFailures(t("{count} tasks could not be restored", { count: failed }), result, items);
+      }
       afterAction();
     } catch (error) {
-      toast.error(t("Restore failed: {error}", { error: (error as Error).message }));
+      toast.error(
+        t("Restore failed: {error}", {
+          error: `#${items.map((archive) => archive.id).join(", #")}: ${(error as Error).message}`,
+        }),
+      );
     }
   }
 
@@ -1816,10 +1835,16 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           : await api.deleteTaskArchives(items.map((archive) => archive.id));
       const { succeeded, failed } = summarizeArchiveBatch(result, items.length);
       if (succeeded > 0) toast.success(t("Queued {count} archives for permanent deletion", { count: succeeded }));
-      if (failed > 0) toast.error(t("{count} archives could not be deleted", { count: failed }));
+      if (failed > 0) {
+        reportArchiveFailures(t("{count} archives could not be deleted", { count: failed }), result, items);
+      }
       afterAction();
     } catch (error) {
-      toast.error(t("Permanent delete failed: {error}", { error: (error as Error).message }));
+      toast.error(
+        t("Permanent delete failed: {error}", {
+          error: `#${items.map((archive) => archive.id).join(", #")}: ${(error as Error).message}`,
+        }),
+      );
       throw error;
     }
   }

@@ -368,3 +368,170 @@ async fn chat_bridge_api() {
         0
     );
 }
+
+#[tokio::test]
+async fn task_archive_file_round_trip_and_delete() {
+    let t = apex_db::require_pg!();
+    let srv = server(&t).await;
+    assert!(
+        srv.task_archives.store().is_none(),
+        "this PostgreSQL integration test must use local archive storage only"
+    );
+
+    // Keep the fixture blank and paused; the sole payload is a harmless marker
+    // used to prove that archive/restore preserved database data.
+    let task = srv
+        .db()
+        .create_task_with_options("", "", Default::default())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET paused=true WHERE id=$1")
+        .bind(task.id)
+        .execute(&srv.db().pool)
+        .await
+        .unwrap();
+    let metadata = json!({"archive_round_trip": true});
+    sqlx::query(
+        "INSERT INTO activity(exploration_id, kind, summary, metadata) VALUES ($1,'test','round-trip',$2)",
+    )
+    .bind(task.exploration_id)
+    .bind(&metadata)
+    .execute(&srv.db().pool)
+    .await
+    .unwrap();
+
+    use apex_server::handlers::tasks::{BatchIdsBody, queue_task_archives_batch};
+    let response = queue_task_archives_batch(
+        State(srv.clone()),
+        axum::Json(BatchIdsBody {
+            ids: vec![task.id, -1],
+            detailed: true,
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(response["items"][0]["queued"], true);
+    assert_eq!(response["items"][1]["ok"], false);
+    assert_eq!(response["items"][1]["id"], "-1");
+    let archive = srv
+        .db()
+        .get_task_archive_by_task(task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    let ready = srv
+        .db()
+        .get_task_archive(archive.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready.state, "ready");
+    assert!(!ready.archive_path.is_empty());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM activity WHERE exploration_id=$1")
+        .bind(task.exploration_id)
+        .fetch_one(&srv.db().pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "archiving should remove the live activity row");
+
+    let original = std::fs::read(&ready.archive_path).unwrap();
+    let mut corrupted = original.clone();
+    corrupted[0] ^= 1;
+    std::fs::write(&ready.archive_path, corrupted).unwrap();
+    srv.db()
+        .queue_task_archive_restore(archive.id)
+        .await
+        .unwrap();
+    let error = srv.task_archives.run_one_job(&srv).await.unwrap_err();
+    assert!(error.contains("SHA-256"), "{error}");
+    assert!(!srv.db().is_task_archive_restored(archive.id).await.unwrap());
+    std::fs::write(&ready.archive_path, original).unwrap();
+
+    srv.db()
+        .queue_task_archive_restore(archive.id)
+        .await
+        .unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    assert!(!std::path::Path::new(&ready.archive_path).exists());
+    let restored: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM activity WHERE exploration_id=$1 AND kind='test' AND summary='round-trip'",
+    )
+    .bind(task.exploration_id)
+    .fetch_optional(&srv.db().pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        restored,
+        Some(metadata),
+        "restore should recover the saved row"
+    );
+
+    // Re-archive the restored task, then exercise the full delete job path.
+    let second = srv.db().queue_task_archive(task.id).await.unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    let ready_again = srv.db().get_task_archive(second.id).await.unwrap().unwrap();
+    assert_eq!(ready_again.state, "ready");
+    let path = std::path::Path::new(&ready_again.archive_path);
+    let moved = path.with_extension("saved");
+    std::fs::rename(path, &moved).unwrap();
+    std::fs::create_dir(path).unwrap();
+    srv.db().queue_task_archive_delete(second.id).await.unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.is_err());
+    let failed = srv.db().get_task_archive(second.id).await.unwrap().unwrap();
+    assert_eq!(failed.state, "delete_failed");
+    std::fs::remove_dir(path).unwrap();
+    std::fs::rename(moved, path).unwrap();
+
+    srv.db().queue_task_archive_delete(second.id).await.unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    assert!(!path.exists());
+    assert!(
+        srv.db()
+            .get_task_archive(second.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let task_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)")
+        .bind(task.id)
+        .fetch_one(&srv.db().pool)
+        .await
+        .unwrap();
+    assert!(!task_exists, "delete should remove the archived task stub");
+}
+
+#[tokio::test]
+async fn task_archive_file_rejects_stale_snapshot() {
+    let t = apex_db::require_pg!();
+    let db = &t.db;
+    let task = db
+        .create_task_with_options("initial", "", Default::default())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET paused=true WHERE id=$1")
+        .bind(task.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.queue_task_archive(task.id).await.unwrap();
+    let job = db.claim_task_archive_job().await.unwrap().unwrap();
+    let snapshot = db.snapshot_task_archive(task.id).await.unwrap();
+    sqlx::query("UPDATE tasks SET description='edited' WHERE id=$1")
+        .bind(task.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let result = db
+        .complete_task_archive(job.id, &snapshot, "test", "test", 1, 1)
+        .await;
+    assert!(matches!(result, Err(apex_db::DbError::TaskArchiveState)));
+    let description: String =
+        sqlx::query_scalar("SELECT description FROM tasks WHERE id=$1 AND archived_at IS NULL")
+            .bind(task.id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(description, "edited");
+}

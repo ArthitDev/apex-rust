@@ -1185,19 +1185,72 @@ pub async fn queue_task_archive(
 #[derive(Deserialize)]
 pub struct BatchIdsBody {
     pub ids: Vec<i64>,
+    #[serde(default)]
+    pub detailed: bool,
+}
+
+enum ArchiveAction {
+    Archive,
+    Restore,
+    Delete,
+}
+
+fn archive_batch_item(
+    id: i64,
+    result: Result<i64, apex_db::DbError>,
+) -> crate::task_archives::ArchiveBatchItem {
+    use apex_db::DbError::*;
+    let error = match &result {
+        Ok(_) => String::new(),
+        Err(e @ (TaskArchiveNotFound | TaskArchiveIneligible | TaskArchiveQueued |
+            TaskArchiveDependent | TaskArchiveState | TaskArchiveDeleteBlocked)) => e.to_string(),
+        Err(_) => "unable to queue archive operation".into(),
+    };
+    crate::task_archives::ArchiveBatchItem {
+        id: id.to_string(),
+        ok: result.is_ok(),
+        queued: result.is_ok(),
+        archive_id: result.ok(),
+        error,
+    }
+}
+
+async fn queue_archive_batch(
+    srv: &Server,
+    body: BatchIdsBody,
+    action: ArchiveAction,
+) -> ApiResult<Json<Value>> {
+    let mut accepted = Vec::new();
+    let mut items = Vec::new();
+    let mut wake = false;
+    for id in body.ids {
+        let result = match action {
+            ArchiveAction::Archive => srv.db().queue_task_archive(id).await,
+            ArchiveAction::Restore => srv.db().queue_task_archive_restore(id).await,
+            ArchiveAction::Delete => srv.db().queue_task_archive_delete(id).await,
+        };
+        wake |= result.is_ok();
+        if body.detailed {
+            items.push(archive_batch_item(id, result.map(|archive| archive.id)));
+        } else if let Ok(archive) = result {
+            accepted.push(archive);
+        }
+    }
+    if wake {
+        srv.task_archives.notify_worker();
+    }
+    if body.detailed {
+        ok_json(json!({ "items": items }))
+    } else {
+        ok_json(accepted)
+    }
 }
 
 pub async fn queue_task_archives_batch(
     State(srv): State<Arc<Server>>,
     Json(body): Json<BatchIdsBody>,
 ) -> ApiResult<Json<Value>> {
-    let mut queued = Vec::new();
-    for id in body.ids {
-        if let Ok(a) = srv.db().queue_task_archive(id).await {
-            queued.push(a);
-        }
-    }
-    ok_json(queued)
+    queue_archive_batch(&srv, body, ArchiveAction::Archive).await
 }
 
 pub async fn queue_task_archive_restore(
@@ -1213,13 +1266,7 @@ pub async fn restore_task_archives_batch(
     State(srv): State<Arc<Server>>,
     Json(body): Json<BatchIdsBody>,
 ) -> ApiResult<Json<Value>> {
-    let mut restored = Vec::new();
-    for id in body.ids {
-        if let Ok(a) = srv.db().queue_task_archive_restore(id).await {
-            restored.push(a);
-        }
-    }
-    ok_json(restored)
+    queue_archive_batch(&srv, body, ArchiveAction::Restore).await
 }
 
 pub async fn queue_task_archive_delete(
@@ -1235,13 +1282,7 @@ pub async fn delete_task_archives_batch(
     State(srv): State<Arc<Server>>,
     Json(body): Json<BatchIdsBody>,
 ) -> ApiResult<Json<Value>> {
-    let mut deleted = Vec::new();
-    for id in body.ids {
-        if let Ok(a) = srv.db().queue_task_archive_delete(id).await {
-            deleted.push(a);
-        }
-    }
-    ok_json(deleted)
+    queue_archive_batch(&srv, body, ArchiveAction::Delete).await
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -1792,6 +1833,37 @@ mod tests {
             resolve_task_archives_query(&defaults),
             (String::new(), String::new(), 1, 20)
         );
+    }
+
+    #[test]
+    fn archive_batch_items_report_success_and_safe_failure() {
+        let success = json!(archive_batch_item(12, Ok(34)));
+        assert_eq!(success, json!({
+            "id": "12",
+            "archive_id": 34,
+            "ok": true,
+            "queued": true,
+        }));
+
+        let failure = json!(archive_batch_item(56, Err(apex_db::DbError::TaskArchiveState)));
+        assert_eq!(failure, json!({
+            "id": "56",
+            "ok": false,
+            "queued": false,
+            "error": "task archive state does not allow this operation",
+        }));
+        let internal = apex_db::DbError::InvalidArgument("private detail".into());
+        assert_eq!(archive_batch_item(56, Err(internal)).error, "unable to queue archive operation");
+        assert_eq!(failure.get("archive_id"), None);
+    }
+
+    #[test]
+    fn archive_batch_detailed_is_opt_in() {
+        let legacy: BatchIdsBody = serde_json::from_value(json!({ "ids": [1, 2] })).unwrap();
+        assert!(!legacy.detailed);
+        let detailed: BatchIdsBody =
+            serde_json::from_value(json!({ "ids": [1], "detailed": true })).unwrap();
+        assert!(detailed.detailed);
     }
 
     #[test]

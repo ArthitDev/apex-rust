@@ -568,6 +568,36 @@ export function summarizeArchiveBatch(
   return { succeeded, failed: Math.max(0, requestedCount - succeeded) };
 }
 
+export function failedArchiveBatchItems(
+  result: { items: ArchiveBatchItem[] },
+  requestedArchiveIDs: number[],
+): { id: number; error?: string }[] {
+  const failures = new Map<number, string | undefined>();
+  const succeeded = new Set<number>();
+  for (const item of result.items) {
+    const id = Number(item.archive_id ?? item.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    if (item.ok) succeeded.add(id);
+    else failures.set(id, item.error);
+  }
+  for (const id of requestedArchiveIDs) {
+    if (!succeeded.has(id) && !failures.has(id)) failures.set(id, undefined);
+  }
+  return [...failures].map(([id, error]) => ({ id, error }));
+}
+
+export function taskArchiveBatchPayload(taskIds: string[]): { task_ids: string[]; ids: number[]; detailed: true } {
+  return { task_ids: taskIds, ids: toNumericIds(taskIds), detailed: true };
+}
+
+export function taskArchiveActionBatchPayload(archiveIDs: number[]): {
+  archive_ids: number[];
+  ids: number[];
+  detailed: true;
+} {
+  return { archive_ids: archiveIDs, ids: archiveIDs, detailed: true };
+}
+
 export function normalizeChangePasswordResp(raw: unknown): { ok: boolean; token?: string } {
   if (isRecord(raw)) {
     const token = typeof raw.token === "string" && raw.token ? raw.token : undefined;
