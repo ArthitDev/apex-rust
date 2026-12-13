@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/apex-logo.png" width="104" alt="APEX logo">
+  <img src="docs/assets/apex-logo.png" width="160" alt="APEX logo">
 </p>
 
 # APEX
