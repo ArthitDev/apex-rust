@@ -5,7 +5,7 @@ description: "Static reverse engineering of native binaries through a self-hoste
 
 # ghidra: static binary analysis through the sidecar
 
-The sidecar (`ghidra-headless-rest`, an optional service enabled with `ARTEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra_*` tools; nothing here executes the uploaded file.
+The sidecar (`ghidra-headless-rest`, an optional service enabled with `APEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra_*` tools; nothing here executes the uploaded file.
 
 If `ghidra_status` reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
 

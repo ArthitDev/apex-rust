@@ -53,7 +53,7 @@ def action_label(value):
 
 
 def origin(value):
-    """Match ARTEX's scheme, ASCII host and effective port for exact origins."""
+    """Match APEX's scheme, ASCII host and effective port for exact origins."""
     if not available(value):
         return None
     match = re.fullmatch(r"(https?)://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?/?",
@@ -431,7 +431,7 @@ def main():
     parser.add_argument("--check-required-ua", action="store_true",
                         help="assess exact User-Agent field delivery for the listed requests at this receiver")
     parser.add_argument("--task-manifest", metavar="PATH", type=Path, action="append",
-                        help="match IDs reported in an extracted local ARTEX task manifest (repeatable)")
+                        help="match IDs reported in an extracted local APEX task manifest (repeatable)")
     args = parser.parse_args()
     try:
         run, receiver_rows = read_json(args.run), read_json(args.waf)

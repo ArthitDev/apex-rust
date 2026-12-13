@@ -32,7 +32,7 @@ cd "$SCRIPT_DIR"
 
 CACHE="./.cache"
 OUT="./upstream"
-UA="ARTEX-fetch-wordlists/1.0"
+UA="APEX-fetch-wordlists/1.0"
 
 # Pinned upstream sources (verified 2026-12-03). Every source of every tier is
 # checked against the sha256 in its tier table below, and a source without one

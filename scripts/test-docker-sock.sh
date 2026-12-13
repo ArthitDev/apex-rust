@@ -42,7 +42,7 @@ resolve_docker_sock && [ "$DOCKER_SOCK_RESOLVED" = "$sock_path" ] \
 
 # 2. A non-default socket is persisted; the default is left implicit.
 out="$(persist_docker_sock)"
-[ "$out" = "SET_ENV ARTEX_DOCKER_SOCK=$sock_path" ] \
+[ "$out" = "SET_ENV APEX_DOCKER_SOCK=$sock_path" ] \
   && ok_case "non-default socket persisted to .env" || bad_case "non-default socket persisted (got: $out)"
 DOCKER_HOST=""
 docker(){ echo docker; }

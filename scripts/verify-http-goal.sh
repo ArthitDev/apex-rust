@@ -18,7 +18,7 @@
 #
 # Environment variable equivalents:
 #   ATTACH=1, BUILD=1, TARGET_URL, API_URL, APEX_PASSWORD, TIMEOUT_SECS,
-#   POLL_INTERVAL, NO_CLEANUP=1, APEX_EGRESS_NET / ARTEX_EGRESS_NET
+#   POLL_INTERVAL, NO_CLEANUP=1, APEX_EGRESS_NET
 
 set -euo pipefail
 
@@ -255,18 +255,18 @@ check_prerequisites() {
   log "Using JSON parser: ${JSON_TOOL}"
 
   if [[ "${ATTACH}" != "1" ]]; then
-    [[ -f "${REPO_ROOT}/.env" ]] || die "Missing .env file. Copy .env.example to .env and set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN, and an LLM provider key."
+    [[ -f "${REPO_ROOT}/.env" ]] || die "Missing .env file. Copy .env.example to .env and set POSTGRES_PASSWORD, APEX_RUNNER_TOKEN, and an LLM provider key."
     local pg_pw runner_tok anthropic openai provider
     pg_pw="$(dotenv_val POSTGRES_PASSWORD)"
-    runner_tok="$(dotenv_val ARTEX_RUNNER_TOKEN)"
+    runner_tok="$(dotenv_val APEX_RUNNER_TOKEN)"
     [[ -n "${pg_pw}" ]] || die "POSTGRES_PASSWORD is not set in .env."
-    [[ -n "${runner_tok}" ]] || die "ARTEX_RUNNER_TOKEN is not set in .env."
+    [[ -n "${runner_tok}" ]] || die "APEX_RUNNER_TOKEN is not set in .env."
 
     anthropic="$(dotenv_val ANTHROPIC_API_KEY)"
     openai="$(dotenv_val OPENAI_API_KEY)"
-    provider="$(dotenv_val ARTEX_LLM_PROVIDER)"
+    provider="$(dotenv_val APEX_LLM_PROVIDER)"
     if [[ -z "${anthropic}" && -z "${openai}" && -z "${provider}" ]]; then
-      warn "No ANTHROPIC_API_KEY, OPENAI_API_KEY, or ARTEX_LLM_PROVIDER found in .env; relying on an existing DB LLM profile."
+      warn "No ANTHROPIC_API_KEY, OPENAI_API_KEY, or APEX_LLM_PROVIDER found in .env; relying on an existing DB LLM profile."
     fi
   fi
 }
@@ -286,8 +286,8 @@ ensure_stack_running() {
   fi
 
   if [[ "${need_worker_build}" == "1" ]]; then
-    log "Building sandbox images (artex-worker, artex-egress-proxy)..."
-    docker compose --profile build-only build artex-worker artex-egress-proxy
+    log "Building sandbox images (apex-worker, apex-egress-proxy)..."
+    docker compose --profile build-only build apex-worker apex-egress-proxy
   fi
 
   if [[ "${BUILD}" == "1" ]]; then
@@ -392,8 +392,7 @@ start_local_target() {
   fi
 
   local egress_net
-  egress_net="${APEX_EGRESS_NET:-${ARTEX_EGRESS_NET:-$(dotenv_val APEX_EGRESS_NET)}}"
-  [[ -n "${egress_net}" ]] || egress_net="$(dotenv_val ARTEX_EGRESS_NET)"
+  egress_net="${APEX_EGRESS_NET:-$(dotenv_val APEX_EGRESS_NET)}"
   [[ -n "${egress_net}" ]] || egress_net="egress-net"
 
   if ! docker network inspect "${egress_net}" >/dev/null 2>&1; then
@@ -597,8 +596,8 @@ print_diagnostics() {
   fi
   echo "--- docker compose ps ---"
   docker compose ps 2>&1 || true
-  echo "--- Recent artex / artex-runner logs ---"
-  docker compose logs --tail=30 artex artex-runner 2>&1 || true
+  echo "--- Recent apex / apex-runner logs ---"
+  docker compose logs --tail=30 apex apex-runner 2>&1 || true
 }
 
 print_report() {

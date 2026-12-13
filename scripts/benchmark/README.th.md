@@ -1,4 +1,4 @@
-# Benchmark ระดับ L3 ของ `apex` / ARTEX
+# Benchmark ระดับ L3 ของ APEX
 
 ใช้วัดว่าระบบสามารถ **ค้นหาและพิสูจน์ช่องโหว่จริง** ในแอปพลิเคชันจริงได้โดยไม่ต้องชี้นำ ภายใต้เกณฑ์ตัดสินที่รันตรวจสอบได้จริง (Executable oracle) ต่างจาก Recognition benchmarks ที่ส่งแค่โค้ดสั้นๆ ให้โมเดลตอบ
 
@@ -38,7 +38,7 @@
 cd scripts/benchmark
 
 # ทดสอบกับระบบที่รันในเครื่อง พร้อม Judge endpoint ที่เป็นอิสระ
-ARTEX_TOKEN=<jwt หรือสร้างจาก ARTEX_JWT_KEY=/app/keys/jwt.key> \
+APEX_TOKEN=<jwt หรือสร้างจาก APEX_JWT_KEY=/app/keys/jwt.key> \
 JUDGE_BASE_URL=https://api.example.com JUDGE_MODEL=<other-model> JUDGE_API_KEY=... \
 python3 run_bench.py --corpus juice-shop --subject-model glm-5.3
 ```
@@ -47,8 +47,8 @@ python3 run_bench.py --corpus juice-shop --subject-model glm-5.3
 
 | ตัวแปร / Flag | ความหมาย |
 | :--- | :--- |
-| `ARTEX_BASE` / `--artex-url` | Base URL ของเซิร์ฟเวอร์ (ค่าเริ่มต้น `http://localhost:8787`) |
-| `ARTEX_TOKEN` หรือ `ARTEX_JWT_KEY` | API Bearer token หรือไฟล์ `jwt.key` เพื่อสร้าง Token |
+| `APEX_BASE` / `--apex-url` | Base URL ของเซิร์ฟเวอร์ (ค่าเริ่มต้น `http://localhost:8787`) |
+| `APEX_TOKEN` หรือ `APEX_JWT_KEY` | API Bearer token หรือไฟล์ `jwt.key` เพื่อสร้าง Token |
 | `JUDGE_BASE_URL`, `JUDGE_MODEL`, `JUDGE_API_KEY` | OpenAI-compatible Judge endpoint |
 | `--subject-model` | ชื่อโมเดลของโปรไฟล์ที่ใช้ทดสอบ (สำหรับ Self-judge guard) |
 | `--llm-profiles` | รายการ Profile IDs คั่นด้วยจุลภาค (เช่น `3,2`) |

@@ -1,14 +1,14 @@
 # `egress-guard`
 
-Egress Allowlist ที่ขับเคลื่อนด้วย DNS สำหรับคอนเทนเนอร์ `apex` / ARTEX เพื่อบล็อกไม่ให้ข้อมูลรั่วไหลไปยังโฮสต์ที่ไม่เกี่ยวข้อง (เช่น PoC ที่เป็นอันตรายพยายามส่งกุญแจลับออกไปยังผู้โจมตี) โดยไม่ขัดขวางการค้นหา Asset: Subdomain ใดๆ ของโดเมนที่อยู่ในขอบเขต (In-scope) จะได้รับอนุญาตโดยอัตโนมัติทันทีที่มีการ Resolve DNS
+Egress Allowlist ที่ขับเคลื่อนด้วย DNS สำหรับคอนเทนเนอร์ APEX เพื่อบล็อกไม่ให้ข้อมูลรั่วไหลไปยังโฮสต์ที่ไม่เกี่ยวข้อง (เช่น PoC ที่เป็นอันตรายพยายามส่งกุญแจลับออกไปยังผู้โจมตี) โดยไม่ขัดขวางการค้นหา Asset: Subdomain ใดๆ ของโดเมนที่อยู่ในขอบเขต (In-scope) จะได้รับอนุญาตโดยอัตโนมัติทันทีที่มีการ Resolve DNS
 
 ส่วนเสริมนี้เป็นแบบ Opt-in และรองรับเฉพาะ Linux เท่านั้น โดยแยกเป็นไฟล์ Compose ต่างหากและต้องการสิทธิ์ `NET_ADMIN` เนื่องจากมีการแก้ไข Firewall ของเครื่องโฮสต์ โปรดอ่านเอกสารนี้ก่อนเปิดใช้งาน
 
 ## หลักการทำงาน
 
 1. คอนเทนเนอร์หลักใช้ `172.31.250.1` (บริการ `dnsmasq` ของ `egress-guard`) เป็น DNS Server คำขอ DNS ไปยัง Server อื่น (เช่น `dnsx`, `bbot`, `dig @8.8.8.8`) จะถูก Redirect มาที่นี่
-2. ชื่อโดเมนที่ตรงกับ Suffix ใน `lists/base-domains.txt` หรือ `lists/scope-domains.txt` จะนำ IP ที่ Resolve ได้เพิ่มเข้าใน ipset `artex_allow` (หมดอายุ 6 ชั่วโมงหลังจาก Query ล่าสุด)
-3. ใน Chain `DOCKER-USER` การเชื่อมต่อขาออกใหม่จากเครือข่ายของระบบจะได้รับอนุญาตเฉพาะเมื่อปลายทางอยู่ใน `artex_allow` หรือใน `lists/scope-cidrs.txt` ส่วนที่เหลือทั้งหมดจะถูกบันทึก Log (`ARTEX-EGRESS-*` ใน Kernel log) และถูกปฏิเสธในโหมด `enforce`
+2. ชื่อโดเมนที่ตรงกับ Suffix ใน `lists/base-domains.txt` หรือ `lists/scope-domains.txt` จะนำ IP ที่ Resolve ได้เพิ่มเข้าใน ipset `apex_allow` (หมดอายุ 6 ชั่วโมงหลังจาก Query ล่าสุด)
+3. ใน Chain `DOCKER-USER` การเชื่อมต่อขาออกใหม่จากเครือข่ายของระบบจะได้รับอนุญาตเฉพาะเมื่อปลายทางอยู่ใน `apex_allow` หรือใน `lists/scope-cidrs.txt` ส่วนที่เหลือทั้งหมดจะถูกบันทึก Log (`APEX-EGRESS-*` ใน Kernel log) และถูกปฏิเสธในโหมด `enforce`
 
 ## โหมดการทำงาน (`EGRESS_MODE` ใน `.env`)
 
@@ -43,10 +43,10 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
 - **Fail-closed:** ไฟล์จะถูกแทนที่แบบ Atomic rename เฉพาะเมื่อการ Export สำเร็จสมบูรณ์เท่านั้น และปฏิเสธการ Export ที่ว่างเปล่าเว้นแต่จะส่ง `--allow-empty`
 - **ไม่เป็นแบบ Live:** ต้อง Export ใหม่และ Restart `egress-guard` ทุกครั้งที่มีการอนุมัติหรือเพิกถอน Scope
 - **รองรับเฉพาะ IPv4:** รายการ IPv6 จะถูกรายงานและข้ามไป
-- สคริปต์จะเรียก `docker compose exec -T artex /app/artex -export-egress-guard-scope` (หรือส่งคำสั่งอื่นหลัง `--` เช่น ไบนารี `apex` พร้อม `ARTEX_PG_DSN`)
+- สคริปต์จะเรียก `docker compose exec -T apex /app/apex -export-egress-guard-scope` (หรือส่งคำสั่งอื่นหลัง `--` เช่น ไบนารี `apex` พร้อม `APEX_PG_DSN`)
 
 ## ข้อจำกัดที่ทราบ (Known Gaps)
 
-- **IPv6 ไม่ถูกกรอง:** Allowlist เป็น IPv4-only (`ipset` `hash:ip`/`hash:net`) ควรปิด `enable_ipv6` บนเครือข่าย หรือตั้งค่า `ARTEX_SUBNET6` เพื่อให้ `enforce` ติดตั้งกฎ `ip6tables` ปฏิเสธไว้
+- **IPv6 ไม่ถูกกรอง:** Allowlist เป็น IPv4-only (`ipset` `hash:ip`/`hash:net`) ควรปิด `enable_ipv6` บนเครือข่าย หรือตั้งค่า `APEX_SUBNET6` เพื่อให้ `enforce` ติดตั้งกฎ `ip6tables` ปฏิเสธไว้
 - **ทราฟฟิกไปยัง Host/Gateway ข้ามการกรอง `DOCKER-USER`:** ทราฟฟิกจากคอนเทนเนอร์ไปยัง Gateway วิ่งผ่าน `INPUT` chain ไม่ใช่ `FORWARD` จึงควรหลีกเลี่ยงการรัน Forward proxy บน Gateway หรือตั้ง `EGRESS_FILTER_GATEWAY=1` เพื่อเพิ่มกฎ `INPUT` ดรอปทราฟฟิกทั้งหมดยกเว้น DNS
 - **ช่องทางรั่วไหลอื่นๆ:** การส่งข้อมูลผ่านปลายทางที่อนุญาต (เช่น GitHub Gist, OAST servers, โฮสต์ใน Scope ที่ผู้โจมตีควบคุม), การซ่อนข้อมูลใน DNS queries (ตรวจสอบได้ใน `logs/dnsmasq.log`), และ IP ที่ใช้ร่วมกันบน CDN
