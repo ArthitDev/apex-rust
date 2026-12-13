@@ -390,6 +390,27 @@ async fn task_archive_file_round_trip_and_delete() {
         .execute(&srv.db().pool)
         .await
         .unwrap();
+    let workspace = srv.mgr.data_dir().join("tasks").join(task.id.to_string());
+    let spill = srv
+        .mgr
+        .data_dir()
+        .join("spill")
+        .join("tasks")
+        .join(task.id.to_string());
+    let text_path = workspace.join("nested/docs/readme.txt");
+    let binary_path = workspace.join("nested/assets/payload.bin");
+    let empty_dir = workspace.join("nested/empty");
+    let spill_path = spill.join("conversation.json");
+    std::fs::create_dir_all(text_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(binary_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::create_dir_all(&spill).unwrap();
+    let text_bytes = b"nested workspace fixture\n".to_vec();
+    let binary_bytes = [0, 255, 1, 128, 13, 10, 0, 42];
+    let spill_bytes = b"spill task fixture\0bytes".to_vec();
+    std::fs::write(&text_path, &text_bytes).unwrap();
+    std::fs::write(&binary_path, binary_bytes).unwrap();
+    std::fs::write(&spill_path, &spill_bytes).unwrap();
     let metadata = json!({"archive_round_trip": true});
     sqlx::query(
         "INSERT INTO activity(exploration_id, kind, summary, metadata) VALUES ($1,'test','round-trip',$2)",
@@ -421,6 +442,9 @@ async fn task_archive_file_round_trip_and_delete() {
         .unwrap()
         .unwrap();
     assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    // The payload is captured with the archive, then disappears before restore.
+    std::fs::remove_dir_all(&workspace).unwrap();
+    std::fs::remove_dir_all(&spill).unwrap();
     let ready = srv
         .db()
         .get_task_archive(archive.id)
@@ -449,12 +473,38 @@ async fn task_archive_file_round_trip_and_delete() {
     assert!(!srv.db().is_task_archive_restored(archive.id).await.unwrap());
     std::fs::write(&ready.archive_path, original).unwrap();
 
+    // A divergent live workspace file is a conflict. Keep both it and the
+    // archive intact so that removing the conflict permits a safe retry.
+    std::fs::create_dir_all(text_path.parent().unwrap()).unwrap();
+    let conflict_bytes = b"local conflicting edit";
+    std::fs::write(&text_path, conflict_bytes).unwrap();
+    srv.db()
+        .queue_task_archive_restore(archive.id)
+        .await
+        .unwrap();
+    let error = srv.task_archives.run_one_job(&srv).await.unwrap_err();
+    assert!(error.to_lowercase().contains("workspace"), "{error}");
+    assert_eq!(std::fs::read(&text_path).unwrap(), conflict_bytes);
+    assert!(std::path::Path::new(&ready.archive_path).exists());
+    // An interrupted restore can leave identical files alongside newer files.
+    std::fs::write(&text_path, &text_bytes).unwrap();
+    let newer = workspace.join("newer.txt");
+    std::fs::write(&newer, b"keep this edit").unwrap();
+
     srv.db()
         .queue_task_archive_restore(archive.id)
         .await
         .unwrap();
     assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
     assert!(!std::path::Path::new(&ready.archive_path).exists());
+    assert_eq!(std::fs::read(&newer).unwrap(), b"keep this edit");
+    assert_eq!(std::fs::read(&text_path).unwrap(), text_bytes);
+    assert_eq!(std::fs::read(&binary_path).unwrap(), binary_bytes);
+    assert_eq!(std::fs::read(&spill_path).unwrap(), spill_bytes);
+    assert!(
+        empty_dir.is_dir(),
+        "restore should recreate empty directories"
+    );
     let restored: Option<Value> = sqlx::query_scalar(
         "SELECT metadata FROM activity WHERE exploration_id=$1 AND kind='test' AND summary='round-trip'",
     )
@@ -500,6 +550,71 @@ async fn task_archive_file_round_trip_and_delete() {
         .await
         .unwrap();
     assert!(!task_exists, "delete should remove the archived task stub");
+}
+
+#[tokio::test]
+async fn task_archive_s3_workspace_round_trip() {
+    if std::env::var("APEX_TEST_LOCAL_S3").as_deref() != Ok("1") {
+        return;
+    }
+    let endpoint = std::env::var("APEX_ARCHIVE_S3_ENDPOINT")
+        .expect("APEX_TEST_LOCAL_S3=1 requires APEX_ARCHIVE_S3_ENDPOINT");
+    let parsed = url::Url::parse(&endpoint).expect("invalid APEX_ARCHIVE_S3_ENDPOINT");
+    let loopback = parsed.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    });
+    assert!(
+        loopback,
+        "local S3 endpoint must be loopback-only: {endpoint}"
+    );
+
+    let t = apex_db::require_pg!();
+    let srv = server(&t).await;
+    assert!(
+        srv.task_archives.store().is_some(),
+        "local S3 test requires a configured archive store"
+    );
+    let task = srv
+        .db()
+        .create_task_with_options("", "", Default::default())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET paused=true WHERE id=$1")
+        .bind(task.id)
+        .execute(&srv.db().pool)
+        .await
+        .unwrap();
+
+    let workspace = srv.mgr.data_dir().join("tasks").join(task.id.to_string());
+    let path = workspace.join("nested/s3-round-trip.txt");
+    let bytes = b"S3 workspace archive fixture\0";
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+
+    let archive = srv.db().queue_task_archive(task.id).await.unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    let ready = srv
+        .db()
+        .get_task_archive(archive.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        ready.archive_path.starts_with("s3://"),
+        "{}",
+        ready.archive_path
+    );
+    std::fs::remove_dir_all(&workspace).unwrap();
+
+    srv.db()
+        .queue_task_archive_restore(archive.id)
+        .await
+        .unwrap();
+    assert!(srv.task_archives.run_one_job(&srv).await.unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
 #[tokio::test]

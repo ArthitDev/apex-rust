@@ -1,4 +1,5 @@
 mod package;
+mod workspace;
 
 use apex_archivestore::Store as ArchiveStore;
 use apex_db::task_archives::{ARCHIVING, DELETING, RESTORING, TaskArchive};
@@ -126,7 +127,9 @@ impl TaskArchiveManager {
             srv.db()
                 .fail_task_archive_job(job.id, &job.state, Some(&run_err))
                 .await
-                .map_err(|e| format!("archive job {}: {run_err}; recording failure: {e}", job.id))?;
+                .map_err(|e| {
+                    format!("archive job {}: {run_err}; recording failure: {e}", job.id)
+                })?;
             return Err(format!("archive job {} ({}): {run_err}", job.id, job.state));
         }
         self.notify_worker();
@@ -161,10 +164,11 @@ impl TaskArchiveManager {
             .map_err(|e| e.to_string())?;
         let staging = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
         let file = staging.path().join("snapshot.tar.gz");
+        let data = srv.mgr.data_dir().to_owned();
         let (verified, checksum, raw, compressed) = tokio::task::spawn_blocking(move || {
-            let (checksum, raw, compressed) = package::write(&file, &snapshot)?;
+            let (checksum, raw, compressed) = package::write(&file, &snapshot, &data)?;
             drop(snapshot);
-            let verified = package::read(&file, &checksum, raw, compressed)?;
+            let verified = package::read(&file, &checksum, raw, compressed, None)?;
             Ok::<_, String>((verified, checksum, raw, compressed))
         })
         .await
@@ -229,8 +233,10 @@ impl TaskArchiveManager {
             };
             let checksum = job.sha256.clone();
             let (raw, compressed) = (job.original_size, job.compressed_size);
+            let data = srv.mgr.data_dir().to_owned();
+            let task_id = job.task_id;
             let snapshot = tokio::task::spawn_blocking(move || {
-                package::read(&path, &checksum, raw, compressed)
+                package::read(&path, &checksum, raw, compressed, Some((&data, task_id)))
             })
             .await
             .map_err(|e| e.to_string())??;

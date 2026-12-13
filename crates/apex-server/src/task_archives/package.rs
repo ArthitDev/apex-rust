@@ -13,6 +13,7 @@ const MAX_SNAPSHOT_SIZE: u64 = 1024 * 1024 * 1024;
 pub(super) fn write(
     path: &Path,
     snapshot: &TaskArchiveSnapshot,
+    data: &Path,
 ) -> Result<(String, i64, i64), String> {
     let json = serde_json::to_vec(snapshot)
         .map_err(|e| format!("serialize task archive snapshot: {e}"))?;
@@ -25,6 +26,7 @@ pub(super) fn write(
     fs::create_dir_all(parent).map_err(|e| format!("create archive directory: {e}"))?;
     let mut temp =
         NamedTempFile::new_in(parent).map_err(|e| format!("create temporary archive: {e}"))?;
+    let payload_size;
     {
         let encoder = GzEncoder::new(temp.as_file_mut(), Compression::default());
         let mut builder = Builder::new(encoder);
@@ -35,6 +37,8 @@ pub(super) fn write(
         builder
             .append_data(&mut header, ENTRY_NAME, json.as_slice())
             .map_err(|e| format!("write snapshot tar entry: {e}"))?;
+        payload_size = super::workspace::pack(&mut builder, data, snapshot)
+            .map_err(|e| format!("pack workspace: {e}"))?;
         let encoder = builder
             .into_inner()
             .map_err(|e| format!("finish snapshot tar: {e}"))?;
@@ -72,7 +76,7 @@ pub(super) fn write(
         .map_err(|e| format!("sync archive directory: {e}"))?;
     Ok((
         hex::encode(hasher.finalize()),
-        json.len() as i64,
+        i64::try_from(payload_size + json.len() as u64).map_err(|_| "archive too large")?,
         compressed_size as i64,
     ))
 }
@@ -82,8 +86,9 @@ pub(super) fn read(
     sha256: &str,
     original_size: i64,
     compressed_size: i64,
+    restore: Option<(&Path, i64)>,
 ) -> Result<TaskArchiveSnapshot, String> {
-    if original_size < 0 || compressed_size < 0 || original_size as u64 > MAX_SNAPSHOT_SIZE {
+    if original_size < 0 || compressed_size < 0 {
         return Err("invalid task archive size metadata".into());
     }
     let metadata = fs::metadata(path).map_err(|e| format!("stat task archive: {e}"))?;
@@ -123,28 +128,38 @@ pub(super) fn read(
     {
         return Err("task archive entry must be snapshot.json".into());
     }
-    if !entry.header().entry_type().is_file() || entry.size() != original_size as u64 {
+    if !entry.header().entry_type().is_file()
+        || entry.size() > original_size as u64
+        || entry.size() > MAX_SNAPSHOT_SIZE
+    {
         return Err("invalid task archive snapshot entry".into());
     }
-    let mut json = Vec::with_capacity(original_size as usize);
+    let snapshot_size = entry.size();
+    let mut json = Vec::with_capacity(snapshot_size as usize);
     entry
         .by_ref()
         .take(MAX_SNAPSHOT_SIZE + 1)
         .read_to_end(&mut json)
         .map_err(|e| format!("decode task archive entry: {e}"))?;
-    if json.len() as u64 != original_size as u64 {
+    if json.len() as u64 != snapshot_size {
         return Err("task archive original size mismatch".into());
     }
     drop(entry);
-    if entries
-        .next()
-        .transpose()
-        .map_err(|e| format!("read task archive entries: {e}"))?
-        .is_some()
-    {
-        return Err("task archive contains unexpected entries".into());
+    let snapshot: TaskArchiveSnapshot =
+        serde_json::from_slice(&json).map_err(|e| format!("parse task archive snapshot: {e}"))?;
+    if let Some((_, task_id)) = restore {
+        if task_id != snapshot.task_id {
+            return Err("archive task mismatch".into());
+        }
     }
-    serde_json::from_slice(&json).map_err(|e| format!("parse task archive snapshot: {e}"))
+    super::workspace::unpack(
+        entries,
+        &snapshot,
+        original_size as u64 - snapshot_size,
+        restore.map(|(data, _)| data),
+    )
+    .map_err(|e| format!("read workspace: {e}"))?;
+    Ok(snapshot)
 }
 
 #[cfg(test)]
@@ -176,23 +191,66 @@ mod tests {
     fn round_trip_and_refuse_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.tar.gz");
-        let (sum, raw, zipped) = write(&path, &sample()).unwrap();
-        let decoded = read(&path, &sum, raw, zipped).unwrap();
+        let (sum, raw, zipped) = write(&path, &sample(), dir.path()).unwrap();
+        let decoded = read(&path, &sum, raw, zipped, None).unwrap();
         assert_eq!(decoded.task_id, 4);
-        assert!(write(&path, &sample()).is_err());
+        assert!(write(&path, &sample(), dir.path()).is_err());
     }
 
     #[test]
     fn detects_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.tar.gz");
-        let (sum, raw, zipped) = write(&path, &sample()).unwrap();
+        let (sum, raw, zipped) = write(&path, &sample(), dir.path()).unwrap();
         OpenOptions::new()
             .write(true)
             .open(&path)
             .unwrap()
             .write_all(b"bad")
             .unwrap();
-        assert!(read(&path, &sum, raw, zipped).is_err());
+        assert!(read(&path, &sum, raw, zipped, None).is_err());
+    }
+
+    #[test]
+    fn task_files_are_scoped_and_restorable_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join("archive.tar.gz");
+        let transcripts = data.join("transcripts");
+        fs::create_dir_all(&transcripts).unwrap();
+        fs::write(transcripts.join("exp5-main.jsonl"), b"record").unwrap();
+        fs::write(transcripts.join("exp51-main.jsonl"), b"other").unwrap();
+        let (sum, raw, zipped) = write(&path, &sample(), data).unwrap();
+        fs::remove_dir_all(&transcripts).unwrap();
+        assert!(read(&path, &sum, raw, zipped, Some((data, 9))).is_err());
+        assert!(!transcripts.exists());
+        for _ in 0..2 {
+            read(&path, &sum, raw, zipped, Some((data, 4))).unwrap();
+            assert_eq!(
+                fs::read(transcripts.join("exp5-main.jsonl")).unwrap(),
+                b"record"
+            );
+            assert!(!transcripts.join("exp51-main.jsonl").exists());
+        }
+    }
+
+    #[test]
+    fn refuse_links_on_capture_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let path = data.join("archive.tar.gz");
+        let task = data.join("tasks/4");
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(&task).unwrap();
+        let file = task.join("data");
+        std::os::unix::fs::symlink(outside.path(), &file).unwrap();
+        assert!(write(&path, &sample(), data).is_err());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, b"content").unwrap();
+        let (sum, raw, zipped) = write(&path, &sample(), data).unwrap();
+        fs::remove_dir_all(&task).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &task).unwrap();
+        assert!(read(&path, &sum, raw, zipped, Some((data, 4))).is_err());
+        assert!(!outside.path().join("data").exists());
     }
 }
