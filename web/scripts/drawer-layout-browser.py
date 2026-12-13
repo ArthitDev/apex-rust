@@ -1,16 +1,16 @@
 """Run with Playwright/Chromium against an isolated NEXT_PUBLIC_MOCK=1 build.
-ARTEX_TEST_URL=http://127.0.0.1:18944 python3 scripts/drawer-layout-browser.py
+APEX_TEST_URL=http://127.0.0.1:18944 python3 scripts/drawer-layout-browser.py
 """
 import json
 import os
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
-base = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18944')
+base = os.environ.get('APEX_TEST_URL', 'http://127.0.0.1:18944')
 results = []
 with sync_playwright() as p:
     browser = p.chromium.launch(channel='chromium', headless=True, args=['--no-sandbox'])
-    for width in ([int(os.environ['ARTEX_TEST_WIDTH'])] if os.environ.get('ARTEX_TEST_WIDTH') else [375, 768, 1440]):
+    for width in ([int(os.environ['APEX_TEST_WIDTH'])] if os.environ.get('APEX_TEST_WIDTH') else [375, 768, 1440]):
         for path, trigger in [('/system/llm', 'Create'), ('/system/tools?tab=custom', 'Create custom tool'),
                               ('/system/tools', None), ('/system/agents', None)]:
             context = browser.new_context(viewport={'width': width, 'height': 900}, has_touch=width == 375)
@@ -41,5 +41,5 @@ with sync_playwright() as p:
                 context.close()
             print(json.dumps(results[-1]), flush=True)
     browser.close()
-Path(os.environ.get('ARTEX_TEST_RESULTS', 'drawer-layout-results.json')).write_text(json.dumps(results, indent=2))
+Path(os.environ.get('APEX_TEST_RESULTS', 'drawer-layout-results.json')).write_text(json.dumps(results, indent=2))
 assert all(row['passed'] for row in results), 'drawer layout regressions failed'
