@@ -1,0 +1,222 @@
+[
+  {
+    "app": "APEX",
+    "iteration": 0,
+    "list_ms": 2897,
+    "detail_ms": 1030,
+    "report_ms": 470,
+    "copy_ms": 147,
+    "total_ms": 4545,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 0,
+    "list_ms": 4168,
+    "detail_ms": 2314,
+    "report_ms": 322,
+    "copy_ms": 145,
+    "total_ms": 6949,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 1,
+    "list_ms": 2498,
+    "detail_ms": 1280,
+    "report_ms": 460,
+    "copy_ms": 127,
+    "total_ms": 4365,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "APEX",
+    "iteration": 1,
+    "list_ms": 2412,
+    "detail_ms": 1615,
+    "report_ms": 326,
+    "copy_ms": 98,
+    "total_ms": 4451,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "APEX",
+    "iteration": 2,
+    "list_ms": 2202,
+    "detail_ms": 1430,
+    "report_ms": 595,
+    "copy_ms": 123,
+    "total_ms": 4349,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 2,
+    "list_ms": 2070,
+    "detail_ms": 1340,
+    "report_ms": 359,
+    "copy_ms": 104,
+    "total_ms": 3873,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 3,
+    "list_ms": 1947,
+    "detail_ms": 1593,
+    "report_ms": 383,
+    "copy_ms": 148,
+    "total_ms": 4071,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "APEX",
+    "iteration": 3,
+    "list_ms": 2221,
+    "detail_ms": 1383,
+    "report_ms": 314,
+    "copy_ms": 108,
+    "total_ms": 4027,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "APEX",
+    "iteration": 4,
+    "list_ms": 1889,
+    "detail_ms": 1508,
+    "report_ms": 318,
+    "copy_ms": 110,
+    "total_ms": 3826,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 4,
+    "list_ms": 2329,
+    "detail_ms": 1143,
+    "report_ms": 567,
+    "copy_ms": 113,
+    "total_ms": 4152,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 5,
+    "list_ms": 2105,
+    "detail_ms": 1421,
+    "report_ms": 325,
+    "copy_ms": 113,
+    "total_ms": 3965,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "APEX",
+    "iteration": 5,
+    "list_ms": 2094,
+    "detail_ms": 1019,
+    "report_ms": 422,
+    "copy_ms": 103,
+    "total_ms": 3639,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "APEX",
+    "iteration": 6,
+    "list_ms": 1846,
+    "detail_ms": 1339,
+    "report_ms": 310,
+    "copy_ms": 111,
+    "total_ms": 3607,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 6,
+    "list_ms": 2264,
+    "detail_ms": 1423,
+    "report_ms": 357,
+    "copy_ms": 137,
+    "total_ms": 4180,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 7,
+    "list_ms": 1970,
+    "detail_ms": 1263,
+    "report_ms": 254,
+    "copy_ms": 122,
+    "total_ms": 3609,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "APEX",
+    "iteration": 7,
+    "list_ms": 1958,
+    "detail_ms": 1188,
+    "report_ms": 277,
+    "copy_ms": 109,
+    "total_ms": 3532,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "APEX",
+    "iteration": 8,
+    "list_ms": 1876,
+    "detail_ms": 1040,
+    "report_ms": 418,
+    "copy_ms": 122,
+    "total_ms": 3456,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 8,
+    "list_ms": 2161,
+    "detail_ms": 1488,
+    "report_ms": 418,
+    "copy_ms": 109,
+    "total_ms": 4175,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 9,
+    "list_ms": 2160,
+    "detail_ms": 1499,
+    "report_ms": 331,
+    "copy_ms": 108,
+    "total_ms": 4098,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  },
+  {
+    "app": "APEX",
+    "iteration": 9,
+    "list_ms": 3045,
+    "detail_ms": 1945,
+    "report_ms": 307,
+    "copy_ms": 169,
+    "total_ms": 5466,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "APEX",
+    "iteration": 10,
+    "list_ms": 2589,
+    "detail_ms": 1752,
+    "report_ms": 378,
+    "copy_ms": 113,
+    "total_ms": 4831,
+    "sha256": "e67a079038e541f12215bb6e5c910655855df58fd32902caa0e7eee5eef579e5"
+  },
+  {
+    "app": "ARTEX",
+    "iteration": 10,
+    "list_ms": 2266,
+    "detail_ms": 1650,
+    "report_ms": 328,
+    "copy_ms": 178,
+    "total_ms": 4422,
+    "sha256": "933e3b4533a647991dabdf67b536b4e9c6e77f781bf8576b58adda2b868eda1d"
+  }
+]

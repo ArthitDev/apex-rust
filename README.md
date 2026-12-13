@@ -62,6 +62,52 @@ npm run test:e2e
 
 Playwright starts a local web server and uses synthetic API responses for the sign-in and language tests. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chromium binary.
 
+## Report UI benchmark
+
+Chromium opens the task list, selects a sample task, opens Report and clicks Copy. The script checks the clipboard SHA-256 against the reference Markdown for each app.
+
+| First run medians (ms) | [APEX `31e17e5`](https://github.com/dek1billiontoken/apex/commit/31e17e549f9d9ff4d40decc4cee69a599ef11966) | [ARTEX `ad8d12f`](https://github.com/BaaRai/ARTEX/commit/ad8d12f8b18c9621a5ba92374dc6d07366f5af85) |
+| --- | ---: | ---: |
+| Load task list | 2,022.5 | 2,185.5 |
+| Open task details | 1,261 | 1,377 |
+| Open report | 377 | 392.5 |
+| Copy and read clipboard | 122 | 124 |
+| **Full flow** | **3,790** | **4,166** |
+| Full flow range | 3,553–9,085 | 3,530–4,925 |
+| Passed | 10/10 | 10/10 |
+
+Both apps passed the [first run](scripts/benchmark/report-ui/baseline.json) and [repeat run](scripts/benchmark/report-ui/repeat.json). Repeat medians were 3.9265 s for APEX and 4.1250 s for ARTEX. Each run excludes one warm-up per app and alternates which app goes first across ten pairs. Full flow times are measured per iteration.
+
+Both apps used Chromium 156 on one machine with Next.js development servers, HTTP caching disabled and mock data. These timings cover the report UI only. They cannot establish backend, model or production performance.
+
+<details>
+<summary>Reproduce the benchmark or inspect saved results</summary>
+
+Open a terminal in each project's web directory at the revisions above. Use Node.js 20 or later and run `npm ci` in both directories. Start each server with its corresponding command.
+
+```sh
+# APEX
+NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3131
+# ARTEX
+NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3132
+```
+
+In a third terminal, use a Python 3 virtual environment at the root of the APEX checkout containing [the script](scripts/benchmark/report-ui/compare.py).
+
+```sh
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+python scripts/benchmark/report-ui/compare.py
+```
+
+New results go to `report-ui-results.json`. To summarize the original run offline with Python alone, use the following command.
+
+```sh
+python scripts/benchmark/report-ui/compare.py --summary scripts/benchmark/report-ui/baseline.json
+```
+
+</details>
+
 ## Code and documentation
 
 | Area | Entry point |

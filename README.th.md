@@ -62,6 +62,52 @@ npm run test:e2e
 
 Playwright เปิดเว็บเซิร์ฟเวอร์ในเครื่องและใช้คำตอบจำลองจาก API เพื่อทดสอบหน้าเข้าสู่ระบบกับการเลือกภาษา หากมี Chromium อยู่แล้ว ระบุพาธผ่าน `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` ได้
 
+## เปรียบเทียบการเปิดและคัดลอกรายงาน
+
+ใช้ Chromium เปิดรายการงาน เลือกงานตัวอย่าง เปิดแท็บ Report แล้วกด Copy สคริปต์ตรวจ SHA-256 ของข้อความในคลิปบอร์ดเทียบกับรายงานตัวอย่างของแต่ละเว็บ
+
+| ค่ามัธยฐานรอบแรก (มิลลิวินาที) | [APEX `31e17e5`](https://github.com/dek1billiontoken/apex/commit/31e17e549f9d9ff4d40decc4cee69a599ef11966) | [ARTEX `ad8d12f`](https://github.com/BaaRai/ARTEX/commit/ad8d12f8b18c9621a5ba92374dc6d07366f5af85) |
+| --- | ---: | ---: |
+| โหลดรายการงาน | 2,022.5 | 2,185.5 |
+| เปิดรายละเอียดงาน | 1,261 | 1,377 |
+| เปิดรายงาน | 377 | 392.5 |
+| คัดลอกและอ่านคลิปบอร์ด | 122 | 124 |
+| **รวมทั้งรอบ** | **3,790** | **4,166** |
+| เวลารวมต่ำสุดถึงสูงสุด | 3,553–9,085 | 3,530–4,925 |
+| ผ่าน | 10/10 | 10/10 |
+
+[ผลรอบแรก](scripts/benchmark/report-ui/baseline.json) และ [ผลทดสอบซ้ำ](scripts/benchmark/report-ui/repeat.json) ผ่านทั้งสองเว็บ ชุดทดสอบซ้ำใช้เวลารวมมัธยฐาน APEX 3.9265 วินาที และ ARTEX 4.1250 วินาที แต่ละชุดตัดรอบอุ่นเครื่องออกหนึ่งรอบต่อเว็บ แล้วสลับลำดับเว็บที่เริ่มก่อนจนครบ 10 คู่ เวลารวมวัดแยกในแต่ละรอบ
+
+ใช้ Chromium 156 บนเครื่องเดียวกันกับ Next.js โหมดพัฒนา ปิดแคช HTTP และใช้ข้อมูลจำลอง ผลนี้วัดเฉพาะหน้าจอรายงาน ยังสรุปความเร็วของเซิร์ฟเวอร์ โมเดล หรือระบบใช้งานจริงไม่ได้
+
+<details>
+<summary>วิธีรันชุดทดสอบและดูผลเดิม</summary>
+
+เปิดสองเทอร์มินัลที่โฟลเดอร์ web ของแต่ละโปรเจกต์ตามรุ่นในตาราง ใช้ Node.js 20 ขึ้นไปและรัน `npm ci` ในแต่ละโฟลเดอร์ก่อน จากนั้นใช้คำสั่งที่ตรงกับเว็บนั้น
+
+```sh
+# APEX
+NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3131
+# ARTEX
+NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3132
+```
+
+เปิดเทอร์มินัลที่สามจากรากของ APEX รุ่นที่มี[สคริปต์นี้](scripts/benchmark/report-ui/compare.py) และใช้ Python 3 ใน virtual environment
+
+```sh
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+python scripts/benchmark/report-ui/compare.py
+```
+
+ผลใหม่อยู่ใน `report-ui-results.json` หากต้องการอ่านผลเดิมโดยไม่เปิดเว็บหรือไม่ติดตั้ง Playwright ให้ใช้คำสั่งนี้
+
+```sh
+python scripts/benchmark/report-ui/compare.py --summary scripts/benchmark/report-ui/baseline.json
+```
+
+</details>
+
 ## แผนที่โค้ดและเอกสาร
 
 | ส่วนที่สนใจ | จุดเริ่มต้น |
