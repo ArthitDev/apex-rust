@@ -1,4 +1,4 @@
--- PostgreSQL 16; run against the intended ARTEX database/schema.
+-- PostgreSQL 16; run against the intended APEX database/schema.
 -- Standalone migration: autocommit ON. Do not wrap in BEGIN or use psql -1.
 -- Before and after execution, run inspect-planning-index.sql.
 -- Deliberately no IF NOT EXISTS: a matching name does not prove a valid,

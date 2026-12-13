@@ -1,11 +1,11 @@
 ---
 name: finding-evidence
-description: "Invoke when recording, reporting, or verifying a vulnerability finding in ARTEX, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns, bind_finding_traffic + update_finding_report with exact evidence quotes, prove_goal with verified provenance; keep third-party intel separate; never fabricate traffic ids, quotes, or reproducible proof; honor evidence_version."
+description: "Invoke when recording, reporting, or verifying a vulnerability finding in APEX, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns, bind_finding_traffic + update_finding_report with exact evidence quotes, prove_goal with verified provenance; keep third-party intel separate; never fabricate traffic ids, quotes, or reproducible proof; honor evidence_version."
 ---
 
 # Finding evidence (keep the receipts)
 
-ARTEX separates **facts** from **findings** and requires proof. Read
+APEX separates **facts** from **findings** and requires proof. Read
 `docs/vulnerability-traffic-evidence.md`. Use the standing finding-quality gates and the
 **adversarial gate** in your system prompt; nothing here overrides scope/authorization, the
 `intercept`/`guard` approval layer, or target safety. A reported issue is **not** a confirmed

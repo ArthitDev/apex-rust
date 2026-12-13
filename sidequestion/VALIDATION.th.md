@@ -28,7 +28,7 @@
 | Worker ที่ถูกกู้คืนหลังรีสตาร์ตยังคงเผยแพร่ Snapshot ใหม่ได้ | ผ่าน | `TestSideRestoredWorkerRuntimePublishesNewCheckpoint` |
 | Race checks, TypeScript, Next.js build และ Biome check | ผ่าน | `go test -race`, `tsc --noEmit`, `npm run build`, `biome check` |
 
-คำสั่งจำลองการทดสอบอัตโนมัติ (ใช้กับฐานข้อมูลทดสอบแยกต่างหากที่ตั้งค่าผ่าน `ARTEX_PG_DSN`):
+คำสั่งจำลองการทดสอบอัตโนมัติ (ใช้กับฐานข้อมูลทดสอบแยกต่างหากที่ตั้งค่าผ่าน `APEX_PG_DSN`):
 
 ```sh
 go test -race ./agent ./db ./server ./sidequestion ./llmrec ./llmpool \

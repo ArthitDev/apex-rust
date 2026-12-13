@@ -6,7 +6,7 @@ mcps: scopesentry
 
 # ScopeSentry MCP usage guide
 
-For deployments connected to an external **ScopeSentry instance** through ARTEX's MCP integration.
+For deployments connected to an external **ScopeSentry instance** through APEX's MCP integration.
 
 ## 1. Preparation
 
@@ -21,15 +21,15 @@ For deployments connected to an external **ScopeSentry instance** through ARTEX'
 2. Go to the **API Key** management page to create a key (or create one through the admin-provided endpoint)
 3. Save the returned `ssk_...` string (**shown only once**)
 
-### 1.3 Configure the MCP server in ARTEX
+### 1.3 Configure the MCP server in APEX
 
-In ARTEX, open **System -> MCP -> Add Server** (HTTP/Streamable HTTP transport):
+In APEX, open **System -> MCP -> Add Server** (HTTP/Streamable HTTP transport):
 - **Name**: `scopesentry`
 - **URL**: `http://<your-host>:8082/mcp`
 - **Headers**: `X-API-Key: ssk_your-key` (or `Authorization: Bearer ssk_your-key`)
 - Bind it to the agents that should query ScopeSentry.
 
-In ARTEX, MCP tools are exposed with the server prefix `mcp__scopesentry__<tool>` (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with ARTEX's built-in `list_assets` or `list_tasks` tools).
+In APEX, MCP tools are exposed with the server prefix `mcp__scopesentry__<tool>` (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with APEX's built-in `list_assets` or `list_tasks` tools).
 
 ---
 

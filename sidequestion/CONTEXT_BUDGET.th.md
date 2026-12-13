@@ -14,7 +14,7 @@
 ## งบประมาณคำขอและการประมวลผล (Request Budget and Execution)
 
 - **การประมาณการ Token:** ใช้การประมาณจากขนาด UTF-8 bytes ต่อ Content block ของ `norma` คูณ Margin `4/3` รวม System prompts, Tool schemas และ Message framing overhead
-- **Output Cap:** Side output มีค่าเริ่มต้นสูงสุด **8,192 tokens** และไม่เกิน Output cap ของการตั้งค่าหลัก ตัวแปร `ARTEX_BTW_MAX_OUTPUT_TOKENS` สามารถปรับเพดานได้ในช่วง `256–32768`
+- **Output Cap:** Side output มีค่าเริ่มต้นสูงสุด **8,192 tokens** และไม่เกิน Output cap ของการตั้งค่าหลัก ตัวแปร `APEX_BTW_MAX_OUTPUT_TOKENS` สามารถปรับเพดานได้ในช่วง `256–32768`
 - **Input Budget:** เท่ากับ Context window ลบ Output cap และ Safety margin (หากไม่ทราบขนาด Window จะใช้ค่าเริ่มต้น 200K) โดย Safety margin คือ 5% ของ Window (ขั้นต่ำ 128 และสูงสุด 8,192 tokens)
 - **ประวัติ Q&A:** โหลดรายการที่สำเร็จเรียงตามลำดับสูงสุด 20 รายการต่อชุด เก็บแบบคำต่อคำ (Verbatim) ไม่เกิน 20 รายการ ภายในงบไม่เกิน 1/4 ของ Input budget และไม่เกิน 16K tokens ส่วนที่เกินจะถูกรวมเข้า Rolling summary (หากขัดแย้งกัน ให้ถือ Snapshot หลักล่าสุดเป็นใหญ่กว่าคำตอบย้อนหลัง)
 - **การย่อบริบทหลัก:** เมื่อบริบทหลักยาวเกินไป จะสรุปเฉพาะข้อความเก่าในสำเนา โดยเก็บเนื้อหาล่าสุดไว้ไม่เกิน 8K tokens และจุดตัดจะไม่แยก Tool call ออกจากผลลัพธ์ของมัน
@@ -36,7 +36,7 @@
 
 ```sh
 go test -race ./sidequestion ./db ./server -run 'TestSide|TestCheckpoint|TestSnapshot|TestBuildRequest|TestService|TestMainSide|TestTaskArchive' -count=1
-go build ./cmd/artex
+cargo build -p apex-cli
 npx tsc --noEmit
 npm run build -- --webpack
 ```

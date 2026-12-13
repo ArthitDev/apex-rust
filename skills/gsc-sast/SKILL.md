@@ -5,7 +5,7 @@ description: When target source code, Git repos, dependency manifests, or build 
 
 # GSC SAST — Static Code Scanning
 
-For users with a **deployed GSC instance**. Connect GSC via MCP so ARTEX agents
+For users with a **deployed GSC instance**. Connect GSC via MCP so APEX agents
 can run static security scans on **code assets** discovered during penetration testing,
 closing the gap between external surface (recon/DAST) and code-internal issues.
 
@@ -44,7 +44,7 @@ host daemon access, not isolation.
 ### 1.1 Deploy GSC MCP
 
 GSC's MCP service uses Streamable HTTP (SSE response), default endpoint `/mcp`.
-For same-host deployment (ARTEX + GSC on one machine), bind only to the host
+For same-host deployment (APEX + GSC on one machine), bind only to the host
 loopback. The token travels over plain HTTP — never expose it to the network:
 
 ```bash
@@ -63,14 +63,14 @@ docker run --rm \
 bridge. `-p 127.0.0.1:8001:8001` restricts the host-side bind to loopback — the
 port is NOT exposed to the network.
 
-When GSC and ARTEX are on different machines, do not use `--host 0.0.0.0` with
+When GSC and APEX are on different machines, do not use `--host 0.0.0.0` with
 plain HTTP and a token — use TLS termination or a reverse proxy (nginx/caddy
 with HTTPS terminating to loopback), or an SSH tunnel to bring the remote port
 to the local loopback.
 
-### 1.2 Configure ARTEX MCP
+### 1.2 Configure APEX MCP
 
-In ARTEX: **System → MCP → Add Server**, fill in the form:
+In APEX: **System → MCP → Add Server**, fill in the form:
 
 - **Transport**: `http (remote)`
 - **Name**: `gsc`
@@ -138,5 +138,5 @@ findings go into the report — static rule hits are not confirmed vulnerabiliti
   rate limits.
 - **Paths**: `scan_repo` rejects paths outside `GSC_ALLOWED_ROOTS`.
 - **Semantics**: GSC is **static** (source-level) scanning, complementary to
-  ARTEX's dynamic surface (recon/DAST/traffic). Use findings for cross-validation,
+  APEX's dynamic surface (recon/DAST/traffic). Use findings for cross-validation,
   not as a replacement for dynamic confirmation.
