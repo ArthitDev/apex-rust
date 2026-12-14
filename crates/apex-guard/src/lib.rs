@@ -3,18 +3,38 @@
 //! Every tool call passes through the PreToolUse hook before executing.
 
 pub mod audit_chain;
+pub mod detection_validation;
 pub mod emergency;
+pub mod policy_bundle;
 pub mod safety_lab;
+pub mod threat_intel;
 pub mod untrusted;
 
 pub use audit_chain::{
     compute_event_hash, export_csv, export_jsonl, redact_json, redact_str, verify_chain,
     AuditChain, ChainVerificationReport, ChainedAuditEvent, NewAuditEvent, GENESIS_HASH,
 };
+pub use detection_validation::{
+    compute_metrics, parse_connector_export, ConnectorFormat, ConnectorParseError,
+    DetectionValidationStore, ImportedDetectionEvent, PlanStatus, ValidationMetrics,
+    ValidationPlan,
+};
 pub use emergency::{EmergencyStopSnapshot, EmergencyStopSwitch};
+pub use policy_bundle::{
+    diff_signed_bundles, validate_rule_filename, verify_signed_bundle, BundleDiffLine,
+    BundleDiffReport, BundleVerificationResult, KeyRotationRecord, PolicyBundlePayload,
+    PolicyBundleRule, PolicyBundleStore, PolicyKeyStatus, SignedPolicyBundle,
+    MAX_BUNDLE_PAYLOAD_BYTES,
+};
 pub use safety_lab::{
     builtin_scenarios, run_safety_lab, RiskTier, SafetyLabReport, SafetyScenario,
     SafetyScenarioResult, SAFETY_LAB_VERSION,
+};
+pub use threat_intel::{
+    discover_taxii_collections, has_high_priority_tag, normalize_ioc, parse_detection_rules,
+    parse_misp_attributes, parse_stix_bundle, ApprovalStatus, DetectionRuleEntry, FeedKind,
+    IntakeSummary, IocKind, IocMatch, NormalizedIoc, QuarantineItem, RuleFormat,
+    TaxiiCollectionInfo, TaxiiDiscoveryResult, ThreatFeed, ThreatIntelHub,
 };
 pub use untrusted::{scan_text, scan_tool_output, TaintTracker, UntrustedSignal};
 

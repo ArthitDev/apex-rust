@@ -601,3 +601,519 @@ pub async fn run_safety_lab_handler(
 
     ok_json(json!(report))
 }
+
+// ---------------------------------------------------------------------------
+// Threat-Intelligence Hub (C01)
+// ---------------------------------------------------------------------------
+
+pub async fn list_threat_intel(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
+    ok_json(json!({
+        "feeds": srv.threat_intel.list_feeds(),
+        "iocs": srv.threat_intel.list_iocs(),
+        "rules": srv.threat_intel.list_rules(),
+        "quarantine": srv.threat_intel.list_quarantine(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct RegisterFeedBody {
+    pub name: String,
+    pub kind: apex_guard::FeedKind,
+    pub url: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub trust_level: String,
+    #[serde(default)]
+    pub interval_secs: u64,
+    #[serde(default)]
+    pub auth_token: String,
+}
+
+pub async fn register_threat_feed(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Json(body): Json<RegisterFeedBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if body.name.trim().is_empty() || body.url.trim().is_empty() {
+        return Err(ApiError::bad_request("feed name and url are required"));
+    }
+    let feed = srv.threat_intel.register_feed(apex_guard::ThreatFeed {
+        id: String::new(),
+        name: body.name.trim().to_string(),
+        kind: body.kind,
+        url: body.url.trim().to_string(),
+        license: body.license.trim().to_string(),
+        trust_level: if body.trust_level.trim().is_empty() {
+            "community".into()
+        } else {
+            body.trust_level.trim().to_string()
+        },
+        interval_secs: body.interval_secs,
+        auth_token_set: !body.auth_token.trim().is_empty(),
+        auth_token: body.auth_token,
+        added_after: None,
+        last_sync_at: None,
+        last_status: "registered".into(),
+        last_error: String::new(),
+        imported_count: 0,
+        quarantined_count: 0,
+    });
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.threat_intel.feed_register",
+        "threat_intel",
+        "register_feed",
+        "low",
+        &format!("registered threat feed '{}'", feed.name),
+        None,
+        json!({ "feed_id": feed.id, "kind": feed.kind }),
+    )
+    .await;
+    created_json(json!(feed))
+}
+
+#[derive(Deserialize)]
+pub struct ThreatIntakeBody {
+    pub kind: String, // "stix" | "misp" | "sigma" | "yara" | "suricata"
+    #[serde(default)]
+    pub source_id: String,
+    pub payload: String,
+}
+
+pub async fn ingest_threat_intel(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Json(body): Json<ThreatIntakeBody>,
+) -> ApiResult<Json<Value>> {
+    let source_id = if body.source_id.trim().is_empty() {
+        "manual"
+    } else {
+        body.source_id.trim()
+    };
+    let kind = body.kind.trim().to_ascii_lowercase();
+    let summary = match kind.as_str() {
+        "stix" => srv.threat_intel.ingest_stix(&body.payload, source_id, &claims.sub),
+        "misp" => srv.threat_intel.ingest_misp(&body.payload, source_id, &claims.sub),
+        "sigma" => srv.threat_intel.ingest_rules(
+            apex_guard::RuleFormat::Sigma,
+            &body.payload,
+            source_id,
+            &claims.sub,
+        ),
+        "yara" => srv.threat_intel.ingest_rules(
+            apex_guard::RuleFormat::Yara,
+            &body.payload,
+            source_id,
+            &claims.sub,
+        ),
+        "suricata" => srv.threat_intel.ingest_rules(
+            apex_guard::RuleFormat::Suricata,
+            &body.payload,
+            source_id,
+            &claims.sub,
+        ),
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unsupported intake kind '{other}' (expected stix, misp, sigma, yara, or suricata)"
+            )));
+        }
+    };
+
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.threat_intel.ingest",
+        "threat_intel",
+        "ingest",
+        if summary.quarantined > 0 { "medium" } else { "low" },
+        &format!(
+            "ingested {kind}: {} iocs, {} rules, {} quarantined",
+            summary.imported_iocs, summary.imported_rules, summary.quarantined
+        ),
+        None,
+        json!(summary),
+    )
+    .await;
+    ok_json(json!(summary))
+}
+
+#[derive(Deserialize)]
+pub struct TaxiiDiscoverBody {
+    pub discovery_url: String,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+}
+
+pub async fn discover_taxii_handler(
+    State(_srv): State<Arc<Server>>,
+    Json(body): Json<TaxiiDiscoverBody>,
+) -> ApiResult<Json<Value>> {
+    let res = apex_guard::discover_taxii_collections(
+        &body.discovery_url,
+        body.auth_token.as_deref(),
+    )
+    .await
+    .map_err(ApiError::bad_request)?;
+    ok_json(json!(res))
+}
+
+pub async fn approve_threat_ioc(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let two_person = srv.db().count_active_approvers().await.unwrap_or(1) >= 2;
+    let ioc = srv
+        .threat_intel
+        .approve_ioc(&id, &claims.sub, two_person)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.threat_intel.ioc_approve",
+        "threat_intel",
+        "approve_ioc",
+        "medium",
+        &format!("approved IOC {} (status={:?})", ioc.normalized_value, ioc.status),
+        None,
+        json!({ "ioc_id": ioc.id, "two_person": two_person }),
+    )
+    .await;
+    ok_json(json!(ioc))
+}
+
+pub async fn approve_threat_rule(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let two_person = srv.db().count_active_approvers().await.unwrap_or(1) >= 2;
+    let rule = srv
+        .threat_intel
+        .approve_rule(&id, &claims.sub, two_person)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.threat_intel.rule_approve",
+        "threat_intel",
+        "approve_rule",
+        "medium",
+        &format!("approved detection rule {} (status={:?})", rule.name, rule.status),
+        None,
+        json!({ "rule_id": rule.id, "two_person": two_person }),
+    )
+    .await;
+    ok_json(json!(rule))
+}
+
+#[derive(Deserialize)]
+pub struct MatchIocBody {
+    pub input: String,
+}
+
+pub async fn match_threat_ioc(
+    State(srv): State<Arc<Server>>,
+    Json(body): Json<MatchIocBody>,
+) -> ApiResult<Json<Value>> {
+    let matched = srv.threat_intel.match_target(&body.input);
+    ok_json(json!({ "matched": matched }))
+}
+
+// ---------------------------------------------------------------------------
+// Detection Validation & SIEM Connector Import (C05)
+// ---------------------------------------------------------------------------
+
+pub async fn list_validation_plans(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
+    ok_json(json!({ "plans": srv.detection_validation.list_plans() }))
+}
+
+#[derive(Deserialize)]
+pub struct CreateValidationPlanBody {
+    pub title: String,
+    pub window_start: String,
+    pub window_end: String,
+    #[serde(default)]
+    pub asset_scope: Vec<String>,
+    pub stop_conditions: String,
+    #[serde(default = "default_expected_cases")]
+    pub expected_cases: usize,
+    #[serde(default)]
+    pub benign_cases: usize,
+}
+
+fn default_expected_cases() -> usize {
+    1
+}
+
+pub async fn create_validation_plan(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Json(body): Json<CreateValidationPlanBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let plan = srv
+        .detection_validation
+        .create_plan(
+            body.title,
+            claims.sub.clone(),
+            body.window_start,
+            body.window_end,
+            body.asset_scope,
+            body.stop_conditions,
+            body.expected_cases,
+            body.benign_cases,
+        )
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.validation.plan_create",
+        "detection_validation",
+        "create_plan",
+        "low",
+        &format!("created validation plan '{}'", plan.title),
+        None,
+        json!({ "plan_id": plan.id }),
+    )
+    .await;
+    created_json(json!(plan))
+}
+
+pub async fn approve_validation_plan(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let two_person = srv.db().count_active_approvers().await.unwrap_or(1) >= 2;
+    let plan = srv
+        .detection_validation
+        .approve_plan(&id, &claims.sub, two_person)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.validation.plan_approve",
+        "detection_validation",
+        "approve_plan",
+        "medium",
+        &format!("approved validation plan '{}' (status={:?})", plan.title, plan.status),
+        None,
+        json!({ "plan_id": plan.id, "two_person": two_person }),
+    )
+    .await;
+    ok_json(json!(plan))
+}
+
+#[derive(Deserialize)]
+pub struct ImportValidationResultsBody {
+    pub format: String, // "csv" | "jsonl" | "syslog"
+    pub raw_text: String,
+}
+
+pub async fn import_validation_results(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+    Json(body): Json<ImportValidationResultsBody>,
+) -> ApiResult<Json<Value>> {
+    let fmt = apex_guard::ConnectorFormat::parse(&body.format)
+        .ok_or_else(|| ApiError::bad_request("format must be csv, jsonl, or syslog"))?;
+    let plan = srv
+        .detection_validation
+        .import_results(&id, fmt, &body.raw_text)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.validation.import",
+        "detection_validation",
+        "import_results",
+        "low",
+        &format!(
+            "imported {} events ({} parse errors) into '{}'",
+            plan.events.len(),
+            plan.parse_errors.len(),
+            plan.title
+        ),
+        None,
+        json!({ "plan_id": plan.id, "metrics": plan.metrics }),
+    )
+    .await;
+    ok_json(json!(plan))
+}
+
+#[derive(Deserialize)]
+pub struct StopValidationPlanBody {
+    pub reason: String,
+}
+
+pub async fn stop_validation_plan(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+    Json(body): Json<StopValidationPlanBody>,
+) -> ApiResult<Json<Value>> {
+    let plan = srv
+        .detection_validation
+        .stop_plan(&id, &body.reason)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.validation.stop",
+        "detection_validation",
+        "stop_plan",
+        "medium",
+        &format!("stopped validation plan '{}': {}", plan.title, plan.stop_reason),
+        None,
+        json!({ "plan_id": plan.id }),
+    )
+    .await;
+    ok_json(json!(plan))
+}
+
+// ---------------------------------------------------------------------------
+// Signed Policy Bundle & Key Rotation (C06)
+// ---------------------------------------------------------------------------
+
+pub async fn list_policy_bundles(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
+    ok_json(json!({
+        "active_release_id": srv.policy_bundles.active_release_id(),
+        "keys": srv.policy_bundles.key_status(),
+        "bundles": srv.policy_bundles.list_bundles(),
+    }))
+}
+
+pub async fn create_policy_bundle_handler(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let active_rules = srv.threat_intel.active_rules();
+    let active_iocs_count = srv
+        .threat_intel
+        .list_iocs()
+        .iter()
+        .filter(|i| i.status == apex_guard::ApprovalStatus::Active)
+        .count();
+    let exemptions: Vec<String> = srv
+        .db()
+        .target_exemptions()
+        .await
+        .map(|(items, _)| items.into_iter().map(|e| format!("{}:{}", e.host, e.port)).collect())
+        .unwrap_or_default();
+
+    let bundle = srv
+        .policy_bundles
+        .create_signed_bundle(&claims.sub, &active_rules, active_iocs_count, exemptions)
+        .map_err(ApiError::conflict)?;
+
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.policy_bundle.release",
+        "policy_bundle",
+        "sign_and_release",
+        "high",
+        &format!(
+            "released Ed25519-signed policy bundle v{} (key={})",
+            bundle.version, bundle.key_id
+        ),
+        None,
+        json!({
+            "release_id": bundle.release_id,
+            "version": bundle.version,
+            "key_id": bundle.key_id,
+            "payload_sha256": bundle.payload_sha256,
+        }),
+    )
+    .await;
+    created_json(json!(bundle))
+}
+
+pub async fn verify_policy_bundle_handler(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let bundle = srv
+        .policy_bundles
+        .get_bundle(&id)
+        .ok_or_else(|| ApiError::not_found("policy bundle release not found"))?;
+    let res = apex_guard::verify_signed_bundle(&bundle);
+    ok_json(json!(res))
+}
+
+pub async fn rollback_policy_bundle_handler(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let bundle = srv
+        .policy_bundles
+        .rollback_to(&id, &claims.sub)
+        .map_err(ApiError::bad_request)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.policy_bundle.rollback",
+        "policy_bundle",
+        "rollback",
+        "high",
+        &format!(
+            "rolled back policy bundle to {} as v{}",
+            id, bundle.version
+        ),
+        None,
+        json!({ "release_id": bundle.release_id, "target": id }),
+    )
+    .await;
+    ok_json(json!(bundle))
+}
+
+#[derive(Deserialize)]
+pub struct DiffPolicyBundlesQuery {
+    pub from: String,
+    pub to: String,
+}
+
+pub async fn diff_policy_bundles_handler(
+    State(srv): State<Arc<Server>>,
+    Query(q): Query<DiffPolicyBundlesQuery>,
+) -> ApiResult<Json<Value>> {
+    let from = srv
+        .policy_bundles
+        .get_bundle(q.from.trim())
+        .ok_or_else(|| ApiError::not_found("source release not found"))?;
+    let to = srv
+        .policy_bundles
+        .get_bundle(q.to.trim())
+        .ok_or_else(|| ApiError::not_found("target release not found"))?;
+    ok_json(json!(apex_guard::diff_signed_bundles(&from, &to)))
+}
+
+pub async fn rotate_policy_key_handler(
+    State(srv): State<Arc<Server>>,
+    Extension(claims): Extension<SessionClaims>,
+) -> ApiResult<Json<Value>> {
+    let rec = srv
+        .policy_bundles
+        .rotate_key(&claims.sub)
+        .map_err(ApiError::internal)?;
+    record_governance_audit(
+        &srv,
+        &claims.sub,
+        "security.policy_bundle.key_rotate",
+        "policy_bundle",
+        "rotate_key",
+        "high",
+        &format!(
+            "rotated Ed25519 policy signing key {} -> {}",
+            rec.old_key_id, rec.new_key_id
+        ),
+        None,
+        json!(rec),
+    )
+    .await;
+    ok_json(json!(rec))
+}

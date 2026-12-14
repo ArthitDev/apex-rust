@@ -73,6 +73,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { DetectionValidationTab, PolicyBundlesTab, ThreatIntelTab } from "./_components/security-evolution-tabs";
 import {
   ALL_SECURITY_ROLES,
   canManageEmergencyStop,
@@ -146,7 +147,14 @@ interface RoleCapabilityRow {
 const ROLE_CAPABILITY_MATRIX: RoleCapabilityRow[] = [
   { role: "admin", emergencyStop: true, userAdmin: true, approvals: true, safetyLab: true, auditRead: true },
   { role: "security_admin", emergencyStop: true, userAdmin: false, approvals: true, safetyLab: true, auditRead: true },
-  { role: "security_operator", emergencyStop: false, userAdmin: false, approvals: true, safetyLab: true, auditRead: false },
+  {
+    role: "security_operator",
+    emergencyStop: false,
+    userAdmin: false,
+    approvals: true,
+    safetyLab: true,
+    auditRead: false,
+  },
   { role: "approver", emergencyStop: false, userAdmin: false, approvals: true, safetyLab: false, auditRead: false },
   { role: "operator", emergencyStop: false, userAdmin: false, approvals: false, safetyLab: false, auditRead: false },
   { role: "auditor", emergencyStop: false, userAdmin: false, approvals: false, safetyLab: true, auditRead: true },
@@ -453,9 +461,7 @@ export default function SecurityGovernancePage() {
       if (res.valid) {
         toast.success(t("Audit chain verified — {count} events intact", { count: res.checked }));
       } else {
-        toast.error(
-          t("Audit chain integrity failure at sequence #{seq}", { seq: res.first_tampered_seq ?? 0 }),
-        );
+        toast.error(t("Audit chain integrity failure at sequence #{seq}", { seq: res.first_tampered_seq ?? 0 }));
       }
     } catch (e) {
       toast.error((e as Error).message || t("Failed to verify audit chain"));
@@ -583,6 +589,18 @@ export default function SecurityGovernancePage() {
             <FlaskConicalIcon className="size-3.5" />
             {t("Adversarial Safety Lab")}
           </TabsTrigger>
+          <TabsTrigger value="threat-intel" className="gap-1.5">
+            <ShieldAlertIcon className="size-3.5" />
+            {t("Threat Intel Hub")}
+          </TabsTrigger>
+          <TabsTrigger value="validation" className="gap-1.5">
+            <CheckCircle2Icon className="size-3.5" />
+            {t("Detection Validation")}
+          </TabsTrigger>
+          <TabsTrigger value="policy-bundles" className="gap-1.5">
+            <KeyRoundIcon className="size-3.5" />
+            {t("Signed Policy Bundles")}
+          </TabsTrigger>
         </TabsList>
 
         {/* ---- TAB 1: Emergency Stop & Posture ---- */}
@@ -590,13 +608,7 @@ export default function SecurityGovernancePage() {
           {initialLoading ? (
             <Skeleton className="h-48 w-full rounded-xl" />
           ) : (
-            <Card
-              className={cn(
-                emergencyStop?.active
-                  ? "border-destructive/60 bg-destructive/5"
-                  : "border-border",
-              )}
-            >
+            <Card className={cn(emergencyStop?.active ? "border-destructive/60 bg-destructive/5" : "border-border")}>
               <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -653,12 +665,7 @@ export default function SecurityGovernancePage() {
                       <p className="text-muted-foreground text-xs">
                         {t("Verify the incident is resolved before lifting the global freeze.")}
                       </p>
-                      <Button
-                        variant="default"
-                        size="sm"
-                        disabled={stopBusy}
-                        onClick={() => setConfirmClearOpen(true)}
-                      >
+                      <Button variant="default" size="sm" disabled={stopBusy} onClick={() => setConfirmClearOpen(true)}>
                         <ShieldCheckIcon className="size-4" />
                         {t("Clear Emergency Stop")}
                       </Button>
@@ -755,9 +762,7 @@ export default function SecurityGovernancePage() {
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">{t("Audit Chain Integrity")}</CardTitle>
-                <CardDescription>
-                  {t("Append-only SHA-256 hash chain with automatic secret redaction")}
-                </CardDescription>
+                <CardDescription>{t("Append-only SHA-256 hash chain with automatic secret redaction")}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 {auditForbidden ? (
@@ -907,7 +912,10 @@ export default function SecurityGovernancePage() {
                                 <Button
                                   variant={disabled ? "secondary" : "ghost"}
                                   size="sm"
-                                  className={cn("h-7 px-2 text-xs", !disabled && "text-destructive hover:text-destructive")}
+                                  className={cn(
+                                    "h-7 px-2 text-xs",
+                                    !disabled && "text-destructive hover:text-destructive",
+                                  )}
                                   disabled={busy}
                                   onClick={() => void handleToggleUserEnabled(u)}
                                 >
@@ -982,7 +990,9 @@ export default function SecurityGovernancePage() {
               <LockIcon className="size-4" />
               <AlertTitle>{t("Audit access restricted")}</AlertTitle>
               <AlertDescription>
-                {t("Only admin, security_admin, and auditor roles can inspect or export the cryptographic audit trail.")}
+                {t(
+                  "Only admin, security_admin, and auditor roles can inspect or export the cryptographic audit trail.",
+                )}
               </AlertDescription>
             </Alert>
           ) : (
@@ -1140,11 +1150,7 @@ export default function SecurityGovernancePage() {
                       </TableHeader>
                       <TableBody>
                         {auditEvents.map((ev) => (
-                          <TableRow
-                            key={ev.event_id}
-                            className="cursor-pointer"
-                            onClick={() => setSelectedEvent(ev)}
-                          >
+                          <TableRow key={ev.event_id} className="cursor-pointer" onClick={() => setSelectedEvent(ev)}>
                             <TableCell className="font-mono text-muted-foreground text-xs">{ev.seq}</TableCell>
                             <TableCell className="text-muted-foreground text-xs">
                               {formatShortDateTime(ev.created_at, { empty: "—" })}
@@ -1161,7 +1167,10 @@ export default function SecurityGovernancePage() {
                                 {riskLabel(ev.risk_level)}
                               </Badge>
                             </TableCell>
-                            <TableCell className="hidden max-w-[280px] truncate text-xs lg:table-cell" title={ev.summary}>
+                            <TableCell
+                              className="hidden max-w-[280px] truncate text-xs lg:table-cell"
+                              title={ev.summary}
+                            >
                               {ev.summary || "—"}
                             </TableCell>
                             <TableCell className="hidden font-mono text-muted-foreground text-xs xl:table-cell">
@@ -1385,6 +1394,18 @@ export default function SecurityGovernancePage() {
             </>
           )}
         </TabsContent>
+
+        <TabsContent value="threat-intel" className="mt-4">
+          <ThreatIntelTab />
+        </TabsContent>
+
+        <TabsContent value="validation" className="mt-4">
+          <DetectionValidationTab />
+        </TabsContent>
+
+        <TabsContent value="policy-bundles" className="mt-4">
+          <PolicyBundlesTab />
+        </TabsContent>
       </Tabs>
 
       {/* ---- Emergency Stop Activate Confirmation ---- */}
@@ -1426,7 +1447,9 @@ export default function SecurityGovernancePage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t("Clear Global Emergency Stop?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("Tool execution will be permitted again according to active interception rules. Paused tasks remain paused until resumed manually.")}
+              {t(
+                "Tool execution will be permitted again according to active interception rules. Paused tasks remain paused until resumed manually.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1525,9 +1548,7 @@ export default function SecurityGovernancePage() {
       <Dialog open={resetTarget !== null} onOpenChange={(open) => !open && setResetTarget(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>
-              {t("Reset password for {username}", { username: resetTarget?.username ?? "" })}
-            </DialogTitle>
+            <DialogTitle>{t("Reset password for {username}", { username: resetTarget?.username ?? "" })}</DialogTitle>
             <DialogDescription>
               {t("Setting a new password immediately revokes all active sessions for this user.")}
             </DialogDescription>

@@ -140,6 +140,12 @@ pub struct Server {
     pub audit_chain: Arc<apex_guard::AuditChain>,
     /// Per-trace untrusted tool-output taint tracker for prompt-injection escalation.
     pub taint_tracker: Arc<apex_guard::TaintTracker>,
+    /// Threat-Intelligence Hub (C01: STIX/TAXII/MISP + Sigma/YARA/Suricata + IOC matching).
+    pub threat_intel: Arc<apex_guard::ThreatIntelHub>,
+    /// Detection Validation & SIEM Connector Import store (C05).
+    pub detection_validation: Arc<apex_guard::DetectionValidationStore>,
+    /// Ed25519 Signed Policy Bundle & Key Rotation store (C06).
+    pub policy_bundles: Arc<apex_guard::PolicyBundleStore>,
     pub task_archives: Arc<TaskArchiveManager>,
     /// Postgres-backed finding evidence store (Go: `s.evidenceStore()`).
     pub evidence: EvidenceStore,
@@ -195,6 +201,9 @@ impl Server {
         let emergency_stop = Arc::new(apex_guard::EmergencyStopSwitch::new());
         let audit_chain = Arc::new(apex_guard::AuditChain::new());
         let taint_tracker = Arc::new(apex_guard::TaintTracker::new());
+        let threat_intel = Arc::new(apex_guard::ThreatIntelHub::new());
+        let detection_validation = Arc::new(apex_guard::DetectionValidationStore::new());
+        let policy_bundles = Arc::new(apex_guard::PolicyBundleStore::new());
         if let Ok(rec) = mgr.pg().get_emergency_stop_state().await {
             emergency_stop.hydrate(apex_guard::EmergencyStopSnapshot {
                 active: rec.active,
@@ -227,6 +236,9 @@ impl Server {
             emergency_stop,
             audit_chain,
             taint_tracker,
+            threat_intel,
+            detection_validation,
+            policy_bundles,
             task_archives,
             evidence,
             evidence_gc: tokio_util::sync::CancellationToken::new(),

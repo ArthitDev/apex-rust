@@ -62,6 +62,7 @@ import type {
   AuthMeInfo,
   BatchCategoryItem,
   BatchControlItem,
+  BundleVerificationResult,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -77,6 +78,7 @@ import type {
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
+  DetectionRuleEntry,
   Edge,
   EmergencyStopActivateResponse,
   EmergencyStopState,
@@ -104,8 +106,10 @@ import type {
   InterceptPending,
   InterceptRule,
   InterceptRuleInput,
+  IocMatchResult,
   JudgeConfig,
   JudgeUsage,
+  KeyRotationRecord,
   LLMContextSummary,
   LLMPoolStatus,
   LLMProfile,
@@ -118,10 +122,12 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  NormalizedIoc,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PolicyBundlesState,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -140,6 +146,7 @@ import type {
   SharedBrowserAction,
   SharedBrowserInput,
   SharedBrowserStatus,
+  SignedPolicyBundle,
   SkillCall,
   SkillGap,
   SkillItem,
@@ -170,6 +177,9 @@ import type {
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  ThreatFeed,
+  ThreatIntakeSummary,
+  ThreatIntelState,
   TokenTotal,
   TokenUsage,
   Tool,
@@ -186,6 +196,7 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  ValidationPlan,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -1865,4 +1876,58 @@ export const api = {
     ),
   runSafetyLab: (scenarioIds: string[] = []) =>
     post<SafetyLabReport>("/security/safety-lab/run", { scenario_ids: scenarioIds }),
+
+  // ---- Threat-Intelligence Hub (C01) ----
+  threatIntelState: () =>
+    get<ThreatIntelState>("/security/threat-intel").then((r) => ({
+      feeds: arr(r?.feeds),
+      iocs: arr(r?.iocs),
+      rules: arr(r?.rules),
+      quarantine: arr(r?.quarantine),
+    })),
+  registerThreatFeed: (body: {
+    name: string;
+    kind: string;
+    url: string;
+    license?: string;
+    trust_level?: string;
+    interval_secs?: number;
+    auth_token?: string;
+  }) => post<ThreatFeed>("/security/threat-intel/feeds", body),
+  ingestThreatIntel: (body: { kind: string; source_id?: string; payload: string }) =>
+    post<ThreatIntakeSummary>("/security/threat-intel/ingest", body),
+  approveThreatIoc: (id: string) =>
+    post<NormalizedIoc>(`/security/threat-intel/iocs/${encodeURIComponent(id)}/approve`, {}),
+  approveThreatRule: (id: string) =>
+    post<DetectionRuleEntry>(`/security/threat-intel/rules/${encodeURIComponent(id)}/approve`, {}),
+  matchThreatIoc: (input: string) =>
+    post<{ matched: IocMatchResult | null }>("/security/threat-intel/match", { input }),
+
+  // ---- Detection Validation & SIEM Connector Import (C05) ----
+  validationPlans: () =>
+    get<{ plans: ValidationPlan[] }>("/security/validation/plans").then((r) => ({ plans: arr(r?.plans) })),
+  createValidationPlan: (body: {
+    title: string;
+    window_start: string;
+    window_end: string;
+    asset_scope: string[];
+    stop_conditions: string;
+    expected_cases: number;
+    benign_cases: number;
+  }) => post<ValidationPlan>("/security/validation/plans", body),
+  approveValidationPlan: (id: string) =>
+    post<ValidationPlan>(`/security/validation/plans/${encodeURIComponent(id)}/approve`, {}),
+  importValidationResults: (id: string, body: { format: "csv" | "jsonl" | "syslog"; raw_text: string }) =>
+    post<ValidationPlan>(`/security/validation/plans/${encodeURIComponent(id)}/import`, body),
+  stopValidationPlan: (id: string, reason: string) =>
+    post<ValidationPlan>(`/security/validation/plans/${encodeURIComponent(id)}/stop`, { reason }),
+
+  // ---- Signed Policy Bundle & Key Rotation (C06) ----
+  policyBundles: () => get<PolicyBundlesState>("/security/policy-bundles"),
+  createPolicyBundle: () => post<SignedPolicyBundle>("/security/policy-bundles", {}),
+  verifyPolicyBundle: (id: string) =>
+    get<BundleVerificationResult>(`/security/policy-bundles/${encodeURIComponent(id)}/verify`),
+  rollbackPolicyBundle: (id: string) =>
+    post<SignedPolicyBundle>(`/security/policy-bundles/${encodeURIComponent(id)}/rollback`, {}),
+  rotatePolicyKey: () => post<KeyRotationRecord>("/security/policy-bundles/keys/rotate", {}),
 };

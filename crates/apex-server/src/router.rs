@@ -330,6 +330,22 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/security/audit/export", get(security::export_security_audit_events), Perm::Authenticated, "GET /api/security/audit/export");
     api = reg!(api, "/api/security/safety-lab/scenarios", get(security::list_safety_lab_scenarios), Perm::Authenticated, "GET /api/security/safety-lab/scenarios");
     api = reg!(api, "/api/security/safety-lab/run", post(security::run_safety_lab_handler), Perm::Authenticated, "POST /api/security/safety-lab/run");
+    api = reg!(api, "/api/security/threat-intel", get(security::list_threat_intel), Perm::Authenticated, "GET /api/security/threat-intel");
+    api = reg!(api, "/api/security/threat-intel/feeds", post(security::register_threat_feed), Perm::Authenticated, "POST /api/security/threat-intel/feeds");
+    api = reg!(api, "/api/security/threat-intel/ingest", post(security::ingest_threat_intel), Perm::Authenticated, "POST /api/security/threat-intel/ingest");
+    api = reg!(api, "/api/security/threat-intel/taxii/discover", post(security::discover_taxii_handler), Perm::Authenticated, "POST /api/security/threat-intel/taxii/discover");
+    api = reg!(api, "/api/security/threat-intel/iocs/{id}/approve", post(security::approve_threat_ioc), Perm::Authenticated, "POST /api/security/threat-intel/iocs/{id}/approve");
+    api = reg!(api, "/api/security/threat-intel/rules/{id}/approve", post(security::approve_threat_rule), Perm::Authenticated, "POST /api/security/threat-intel/rules/{id}/approve");
+    api = reg!(api, "/api/security/threat-intel/match", post(security::match_threat_ioc), Perm::Authenticated, "POST /api/security/threat-intel/match");
+    api = reg!(api, "/api/security/validation/plans", get(security::list_validation_plans).post(security::create_validation_plan), Perm::Authenticated, "ANY /api/security/validation/plans");
+    api = reg!(api, "/api/security/validation/plans/{id}/approve", post(security::approve_validation_plan), Perm::Authenticated, "POST /api/security/validation/plans/{id}/approve");
+    api = reg!(api, "/api/security/validation/plans/{id}/import", post(security::import_validation_results), Perm::Authenticated, "POST /api/security/validation/plans/{id}/import");
+    api = reg!(api, "/api/security/validation/plans/{id}/stop", post(security::stop_validation_plan), Perm::Authenticated, "POST /api/security/validation/plans/{id}/stop");
+    api = reg!(api, "/api/security/policy-bundles", get(security::list_policy_bundles).post(security::create_policy_bundle_handler), Perm::Authenticated, "ANY /api/security/policy-bundles");
+    api = reg!(api, "/api/security/policy-bundles/{id}/verify", get(security::verify_policy_bundle_handler), Perm::Authenticated, "GET /api/security/policy-bundles/{id}/verify");
+    api = reg!(api, "/api/security/policy-bundles/{id}/rollback", post(security::rollback_policy_bundle_handler), Perm::Authenticated, "POST /api/security/policy-bundles/{id}/rollback");
+    api = reg!(api, "/api/security/policy-bundles/diff", get(security::diff_policy_bundles_handler), Perm::Authenticated, "GET /api/security/policy-bundles/diff");
+    api = reg!(api, "/api/security/policy-bundles/keys/rotate", post(security::rotate_policy_key_handler), Perm::Authenticated, "POST /api/security/policy-bundles/keys/rotate");
 
     let secured_api = api
         .layer(middleware::from_fn_with_state(srv.clone(), require_auth_mw))

@@ -2376,3 +2376,170 @@ export interface RewriteRuleInput {
   actions: RewriteAction[];
   note: string;
 }
+
+// ---- Security Evolution: Threat-Intel Hub (C01), Detection Validation (C05), Policy Bundles (C06) ----
+export interface ThreatFeed {
+  id: string;
+  name: string;
+  kind: "http" | "taxii" | "misp" | "file" | string;
+  url: string;
+  license: string;
+  trust_level: string;
+  interval_secs: number;
+  auth_token_set: boolean;
+  last_status: string;
+  last_error: string;
+  imported_count: number;
+  quarantined_count: number;
+}
+
+export interface NormalizedIoc {
+  id: string;
+  dedup_hash: string;
+  kind: string;
+  normalized_value: string;
+  raw_value: string;
+  source_id: string;
+  tags: string[];
+  priority_escalated: boolean;
+  status: string;
+  created_by: string;
+  approved_by?: string | null;
+  second_approver?: string | null;
+  created_at: string;
+}
+
+export interface DetectionRuleEntry {
+  id: string;
+  name: string;
+  format: "sigma" | "yara" | "suricata" | string;
+  version: number;
+  body: string;
+  body_sha256: string;
+  severity: string;
+  status: string;
+  source_id: string;
+  created_by: string;
+  approved_by?: string | null;
+  second_approver?: string | null;
+  created_at: string;
+}
+
+export interface QuarantineItem {
+  id: string;
+  source_id: string;
+  item_kind: string;
+  reason: string;
+  raw_preview: string;
+  created_at: string;
+}
+
+export interface ThreatIntelState {
+  feeds: ThreatFeed[];
+  iocs: NormalizedIoc[];
+  rules: DetectionRuleEntry[];
+  quarantine: QuarantineItem[];
+}
+
+export interface ThreatIntakeSummary {
+  imported_iocs: number;
+  deduplicated_iocs: number;
+  imported_rules: number;
+  quarantined: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface IocMatchResult {
+  ioc_id: string;
+  kind: string;
+  normalized_value: string;
+  tags: string[];
+  escalated_risk: string;
+  reason: string;
+}
+
+export interface ValidationMetrics {
+  expected_cases: number;
+  detected_cases: number;
+  missed_cases: number;
+  benign_cases: number;
+  false_positives: number;
+  detection_rate: number;
+  false_positive_rate: number;
+  avg_alert_latency_ms: number;
+  latency_samples: number;
+  evidence_complete_cases: number;
+  evidence_completeness_rate: number;
+}
+
+export interface ConnectorParseError {
+  line_number: number;
+  reason: string;
+  raw_preview: string;
+}
+
+export interface ValidationPlan {
+  id: string;
+  title: string;
+  owner: string;
+  window_start: string;
+  window_end: string;
+  asset_scope: string[];
+  stop_conditions: string;
+  expected_cases: number;
+  benign_cases: number;
+  status: string;
+  approved_by?: string | null;
+  second_approver?: string | null;
+  stop_reason?: string;
+  parse_errors: ConnectorParseError[];
+  metrics: ValidationMetrics;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KeyRotationRecord {
+  rotated_at: string;
+  actor: string;
+  old_key_id: string;
+  new_key_id: string;
+  new_public_key_b64: string;
+}
+
+export interface PolicyKeyStatus {
+  active_key_id: string;
+  public_key_b64: string;
+  next_key_id?: string | null;
+  next_public_key_b64?: string | null;
+  rotation_history: KeyRotationRecord[];
+}
+
+export interface SignedPolicyBundle {
+  release_id: string;
+  version: number;
+  key_id: string;
+  public_key_b64: string;
+  next_public_key_b64?: string | null;
+  payload_bytes: string;
+  payload_sha256: string;
+  signature_b64: string;
+  rolled_back_from?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface BundleVerificationResult {
+  release_id: string;
+  valid: boolean;
+  sha256_match: boolean;
+  signature_valid: boolean;
+  key_id: string;
+  error?: string | null;
+}
+
+export interface PolicyBundlesState {
+  active_release_id: string | null;
+  keys: PolicyKeyStatus;
+  bundles: SignedPolicyBundle[];
+}
