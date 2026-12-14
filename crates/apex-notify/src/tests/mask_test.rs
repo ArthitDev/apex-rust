@@ -6,7 +6,8 @@ use crate::mask::{
     MASKED_PREFIX,
 };
 use crate::{
-    KIND_DINGTALK, KIND_EMAIL, KIND_FEISHU, KIND_SLACK, KIND_TELEGRAM, KIND_WEBHOOK, KIND_WECOM,
+    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TELEGRAM,
+    KIND_WEBHOOK, KIND_WECOM,
 };
 
 #[test]
@@ -327,8 +328,10 @@ fn test_prepare_config_update_still_guards_blank_destination_changes() {
 fn test_destination_and_secret_keys_declared_for_every_kind() {
     let expected = [
         KIND_DINGTALK,
+        KIND_DISCORD,
         KIND_EMAIL,
         KIND_FEISHU,
+        KIND_NTFY,
         KIND_SLACK,
         KIND_TELEGRAM,
         KIND_WEBHOOK,

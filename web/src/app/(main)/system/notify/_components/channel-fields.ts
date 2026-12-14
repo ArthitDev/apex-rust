@@ -14,6 +14,8 @@ export const KIND_LABEL: Record<string, string> = {
   telegram: "Telegram",
   email: t("Email"),
   slack: "Slack",
+  discord: "Discord",
+  ntfy: "ntfy",
 };
 
 // Config field definitions per channel.
@@ -110,6 +112,21 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
         "In Slack: create an app at api.slack.com/apps, turn on Incoming Webhooks, click 'Add New Webhook', pick a channel (or yourself for direct messages) and paste the URL here. Each URL posts to one destination; to notify several, add one notification channel here per URL. Treat the URL as a secret.",
       ),
     },
+  ],
+  discord: [
+    {
+      key: "webhook",
+      label: "Webhook URL",
+      kind: "text",
+      placeholder: "https://discord.com/api/webhooks/...",
+    },
+  ],
+  ntfy: [
+    { key: "server", label: "Server URL", kind: "text", placeholder: "https://ntfy.sh" },
+    { key: "topic", label: "Topic", kind: "text", placeholder: "apex-alerts" },
+    { key: "token", label: "Access token", kind: "password" },
+    { key: "priority", label: "Priority", kind: "number", placeholder: "3" },
+    { key: "tags", label: "Tags", kind: "text", placeholder: "warning,shield" },
   ],
   telegram: [
     { key: "bot_token", label: "Bot Token", kind: "password", placeholder: "123456:ABC-DEF..." },

@@ -17,7 +17,8 @@ use crate::tests::helpers::{batch_msg, single_msg, TestHttpServer};
 use crate::webhook::WebhookChannel;
 use crate::wecom::{WeComChannel, WECOM_MARKDOWN_LIMIT};
 use crate::{
-    KIND_DINGTALK, KIND_EMAIL, KIND_FEISHU, KIND_SLACK, KIND_TELEGRAM, KIND_WEBHOOK, KIND_WECOM,
+    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TELEGRAM,
+    KIND_WEBHOOK, KIND_WECOM,
 };
 
 #[test]
@@ -357,6 +358,8 @@ fn test_channel_validate_reports_missing_fields() {
         (KIND_FEISHU, serde_json::json!({}), "Webhook"),
         (KIND_WECOM, serde_json::json!({}), "Webhook"),
         (KIND_SLACK, serde_json::json!({}), "Webhook"),
+        (KIND_DISCORD, serde_json::json!({}), "Webhook"),
+        (KIND_NTFY, serde_json::json!({}), "Topic"),
         (KIND_TELEGRAM, serde_json::json!({}), "Bot Token"),
         (
             KIND_TELEGRAM,
@@ -412,8 +415,10 @@ fn test_email_smtp_error_classification() {
 fn test_registry_covers_all_kinds() {
     let want = [
         KIND_DINGTALK,
+        KIND_DISCORD,
         KIND_EMAIL,
         KIND_FEISHU,
+        KIND_NTFY,
         KIND_SLACK,
         KIND_TELEGRAM,
         KIND_WEBHOOK,

@@ -1,5 +1,6 @@
 pub mod channel;
 pub mod dingtalk;
+pub mod discord;
 pub mod email;
 pub mod event;
 pub mod feishu;
@@ -8,6 +9,7 @@ pub mod html;
 pub mod http;
 pub mod markdown;
 pub mod mask;
+pub mod ntfy;
 pub mod render;
 pub mod slack;
 pub mod telegram;
@@ -36,6 +38,8 @@ pub const KIND_WEBHOOK: &str = "webhook";
 pub const KIND_TELEGRAM: &str = "telegram";
 pub const KIND_EMAIL: &str = "email";
 pub const KIND_SLACK: &str = "slack";
+pub const KIND_DISCORD: &str = "discord";
+pub const KIND_NTFY: &str = "ntfy";
 
 pub const EVENT_FINDING_CREATED: &str = "finding_created";
 pub const EVENT_FINDING_STATUS_CHANGED: &str = "finding_status_changed";

@@ -6,15 +6,18 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::dingtalk::DingTalkChannel;
+use crate::discord::DiscordChannel;
 use crate::email::EmailChannel;
 use crate::event::Message;
 use crate::feishu::FeishuChannel;
+use crate::ntfy::NtfyChannel;
 use crate::slack::SlackChannel;
 use crate::telegram::TelegramChannel;
 use crate::webhook::WebhookChannel;
 use crate::wecom::WeComChannel;
 use crate::{
-    KIND_DINGTALK, KIND_EMAIL, KIND_FEISHU, KIND_SLACK, KIND_TELEGRAM, KIND_WEBHOOK, KIND_WECOM,
+    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TELEGRAM,
+    KIND_WEBHOOK, KIND_WECOM,
 };
 
 pub type ConfigMap = Map<String, Value>;
@@ -97,6 +100,8 @@ pub fn get_channel(kind: &str) -> Option<Box<dyn Channel>> {
         KIND_TELEGRAM => Some(Box::new(TelegramChannel)),
         KIND_EMAIL => Some(Box::new(EmailChannel)),
         KIND_SLACK => Some(Box::new(SlackChannel)),
+        KIND_DISCORD => Some(Box::new(DiscordChannel)),
+        KIND_NTFY => Some(Box::new(NtfyChannel)),
         _ => None,
     }
 }
@@ -108,8 +113,10 @@ pub fn valid_kind(kind: &str) -> bool {
 pub fn kinds() -> Vec<&'static str> {
     let mut out = vec![
         KIND_DINGTALK,
+        KIND_DISCORD,
         KIND_EMAIL,
         KIND_FEISHU,
+        KIND_NTFY,
         KIND_SLACK,
         KIND_TELEGRAM,
         KIND_WEBHOOK,
