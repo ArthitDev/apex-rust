@@ -34,6 +34,9 @@ pub const JWT_TTL_SECS: i64 = 7 * 24 * 3600;
 pub const MIN_PASSWORD_RUNES: usize = 12;
 pub const MAX_PASSWORD_BYTES: usize = 72;
 pub const USER_AGENT_MAX_BYTES: usize = 256;
+pub const SETUP_TOKEN_ENV: &str = "APEX_SETUP_TOKEN";
+const SETUP_TOKEN_LEN: usize = 32;
+const MIN_SETUP_TOKEN_CHARS: usize = 16;
 
 const KEY_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -45,6 +48,50 @@ pub use crate::login_limit::{
     client_ip, is_trusted_ip, parse_trusted_proxies, LoginLimiter, LOGIN_BASE_BLOCK,
     LOGIN_MAX_ATTEMPTS, LOGIN_MAX_BLOCK, LOGIN_MAX_ENTRIES, LOGIN_SWEEP_EVERY, LOGIN_WINDOW,
 };
+
+/// Builds the one-time setup token the first-run `/setup` form submits.
+///
+/// `APEX_SETUP_TOKEN` pins the value, so restarts and several instances share
+/// it. Without it a random token is generated per process and written to the
+/// log under "Setup token", which is where the `/setup` page tells the operator
+/// to look.
+pub fn init_setup_token() -> String {
+    if let Ok(raw) = std::env::var(SETUP_TOKEN_ENV) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.chars().count() < MIN_SETUP_TOKEN_CHARS {
+                warn!(
+                    "[auth] {SETUP_TOKEN_ENV} is shorter than {MIN_SETUP_TOKEN_CHARS} characters; the setup token keeps that weakness"
+                );
+            }
+            info!("[auth] Setup token taken from {SETUP_TOKEN_ENV}");
+            return trimmed.to_string();
+        }
+    }
+    let token = random_setup_token();
+    info!("[auth] Setup token: {token}");
+    token
+}
+
+fn random_setup_token() -> String {
+    let mut rng = rand::thread_rng();
+    (0..SETUP_TOKEN_LEN)
+        .map(|_| {
+            let mut r = [0u8; 1];
+            rng.fill_bytes(&mut r);
+            KEY_CHARS[(r[0] as usize) % KEY_CHARS.len()] as char
+        })
+        .collect()
+}
+
+/// Constant-time compare so a wrong guess cannot be narrowed down by timing.
+/// A length mismatch fails without leaking which part matched.
+pub fn setup_token_matches(expected: &str, provided: &str) -> bool {
+    expected
+        .as_bytes()
+        .ct_eq(provided.trim().as_bytes())
+        .into()
+}
 
 pub fn validate_password(pw: &str) -> Option<String> {
     if pw.chars().count() < MIN_PASSWORD_RUNES {
@@ -464,6 +511,9 @@ pub struct PasswordBody {
     #[serde(default)]
     pub username: String,
     pub password: String,
+    /// Only read by `auth_init`; login and password change ignore it.
+    #[serde(default)]
+    pub setup_token: String,
 }
 
 pub async fn auth_init(
@@ -471,6 +521,9 @@ pub async fn auth_init(
     headers: HeaderMap,
     Json(body): Json<PasswordBody>,
 ) -> ApiResult<Json<Value>> {
+    if !setup_token_matches(&srv.setup_token, &body.setup_token) {
+        return Err(ApiError::forbidden("Invalid setup token"));
+    }
     if let Some(reason) = validate_password(&body.password) {
         return Err(ApiError::bad_request(reason));
     }
@@ -659,6 +712,22 @@ mod tests {
         assert!(verify_password("correct-horse-battery-staple", &hash));
         assert!(!verify_password("wrong-password", &hash));
         assert!(!verify_password("anything", "not-a-valid-hash"));
+    }
+
+    #[test]
+    fn setup_token_matching_is_exact_and_trims_input() {
+        let expected = "0123456789abcdef0123456789abcdef";
+        assert!(setup_token_matches(expected, expected));
+        assert!(setup_token_matches(expected, &format!("  {expected}\n")));
+        assert!(!setup_token_matches(expected, ""));
+        assert!(!setup_token_matches(expected, "0123456789abcdef"));
+        assert!(!setup_token_matches(expected, "0123456789abcdef0123456789abcdee"));
+        assert!(!setup_token_matches(expected, "0123456789abcdef0123456789abcdeg"));
+        // A generated token is long enough that guessing it is not practical.
+        let generated = random_setup_token();
+        assert_eq!(generated.chars().count(), SETUP_TOKEN_LEN);
+        assert!(generated.chars().all(|c| KEY_CHARS.contains(&(c as u8))));
+        assert!(setup_token_matches(&generated, &generated));
     }
 
     #[test]

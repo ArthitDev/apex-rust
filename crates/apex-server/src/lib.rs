@@ -125,6 +125,8 @@ pub struct Server {
     pub engine: Arc<Engine>,
     pub runtime: Arc<task_runtime::TaskRuntime>,
     pub auth: Arc<AuthState>,
+    /// One-time token the first-run `/setup` form must submit.
+    pub setup_token: String,
     pub broadcaster: Arc<Broadcaster>,
     pub orchestrator: Arc<Orchestrator>,
     pub scheduler: Arc<Scheduler>,
@@ -175,6 +177,7 @@ impl Server {
         let jwt_key = auth::load_or_create_jwt_key(&key_dir, &data_dir)?;
         let auth = Arc::new(AuthState::new(jwt_key));
         auth.sync_from_db(mgr.pg()).await;
+        let setup_token = auth::init_setup_token();
 
         let engine = Engine::new(mgr.clone());
         let broadcaster = Arc::new(Broadcaster::new());
@@ -214,6 +217,7 @@ impl Server {
             engine,
             runtime,
             auth,
+            setup_token,
             broadcaster,
             orchestrator,
             scheduler,
