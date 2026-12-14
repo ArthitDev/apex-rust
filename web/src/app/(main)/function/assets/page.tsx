@@ -10,10 +10,12 @@ import {
   KeyRoundIcon,
   LayoutTemplateIcon,
   LinkIcon,
+  Loader2Icon,
   type LucideIcon,
   NetworkIcon,
   RefreshCwIcon,
   SmartphoneIcon,
+  SplitIcon,
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -306,6 +308,7 @@ export default function AssetsPage() {
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {t("Refresh")}
           </Button>
+          <ReattributeButton onDone={refresh} />
           <CompanyDialog onSaved={refresh} />
         </div>
       </div>
@@ -967,6 +970,55 @@ function savedScopeText(company: Company): string {
 }
 
 // Creating a company uses the same right-side drawer as tasks and LLM editing.
+// Recomputes which company owns each asset from the current scopes. Every asset can move, so it asks first.
+function ReattributeButton({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await api.reattributeCompanies();
+      toast.success(t("Asset ownership recomputed"));
+      setOpen(false);
+      onDone();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        <SplitIcon className="size-3.5" /> {t("Recompute ownership")}
+      </Button>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("Recompute asset ownership?")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t(
+              "Every asset is matched again against the current company scopes. Assets can move to another company or lose their company.",
+            )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t("Cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(e) => {
+              e.preventDefault();
+              void run();
+            }}
+            disabled={busy}
+          >
+            {busy && <Loader2Icon className="size-3.5 animate-spin" />}
+            {t("Recompute")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 function CompanyDialog({ onSaved }: { onSaved: () => void }) {
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState("");

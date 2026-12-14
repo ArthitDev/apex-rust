@@ -16,10 +16,12 @@ import type {
   Company,
   CompanyScopeRule,
   Conversation,
+  CoverageFrontierReport,
   EvidenceBodyPreview,
   FindingRetest,
   FindingTraffic,
   FindingTrafficBinding,
+  FrontierCell,
   IntentAsset,
   LLMContextGroupStat,
   LLMContextSectionShares,
@@ -27,15 +29,18 @@ import type {
   LLMContextTaskStat,
   LLMRecordItem,
   ProxyPoolEntry,
+  RewriteRule,
   ScopeRow,
   SkillGap,
   TargetExemption,
   TargetExemptionChange,
+  TargetPin,
   Task,
   TaskArchive,
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
+  TaskLesson,
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
@@ -283,6 +288,163 @@ const mockProxyPool: ProxyPoolEntry[] = [
   },
 ];
 let nextMockProxyPoolID = mockProxyPool.length + 1;
+
+// Demo state for coverage frontier, target pins, lessons and rewrite rules.
+const mockFrontierCells = new Map<string, FrontierCell[]>();
+function mockFrontierFor(taskID: string): FrontierCell[] {
+  let cells = mockFrontierCells.get(taskID);
+  if (!cells) {
+    const at = "2026-12-01T08:00:00Z";
+    cells = [
+      { surface: "https://app.example.test/login", risk_area: "authn_bypass", state: "untested", updated_at: at },
+      {
+        surface: "https://app.example.test/api/users/{id}",
+        risk_area: "idor_bola",
+        actor: "user",
+        state: "running",
+        updated_at: at,
+      },
+      {
+        surface: "https://app.example.test/admin",
+        risk_area: "privilege_escalation",
+        state: "untested",
+        updated_at: at,
+      },
+      { surface: "https://app.example.test/search", risk_area: "injection", state: "verified_clean", updated_at: at },
+      {
+        surface: "https://app.example.test/upload",
+        risk_area: "file_upload",
+        state: "vulnerable",
+        intent_id: 12,
+        updated_at: at,
+      },
+    ];
+    mockFrontierCells.set(taskID, cells);
+  }
+  return cells;
+}
+function mockFrontierReport(taskID: string, limit = 50): CoverageFrontierReport {
+  const cells = mockFrontierFor(taskID);
+  const counts: Record<string, number> = {};
+  for (const c of cells) counts[c.state] = (counts[c.state] ?? 0) + 1;
+  const open = cells.filter((c) => c.state === "untested" || c.state === "running");
+  return {
+    task_mode: "coverage",
+    coverage_profile: "web-default",
+    coverage_risk_classes: [...new Set(cells.map((c) => c.risk_area))],
+    counts_by_state: counts,
+    open_count: open.length,
+    total_count: cells.length,
+    top_uncovered: open.slice(0, limit),
+  };
+}
+
+const MOCK_TARGET_PIN_SEED: TargetPin[] = [
+  {
+    id: 1,
+    task_id: 1,
+    conversation_id: null,
+    host: "app.example.test",
+    port: 443,
+    version: 1,
+    pinned_ips: ["203.0.113.10"],
+    resolver: "system",
+    resolved_at: "2026-12-01T08:00:00Z",
+    status: "active",
+    intercept_id: 4,
+    decided_by: "admin",
+    decided_from: "approval",
+    name_only_effective: false,
+    created_at: "2026-12-01T08:00:00Z",
+  },
+  {
+    id: 2,
+    task_id: 1,
+    conversation_id: null,
+    host: "legacy.example.test",
+    port: 0,
+    version: 2,
+    pinned_ips: ["203.0.113.40", "203.0.113.41"],
+    resolver: "system",
+    resolved_at: "2026-11-28T08:00:00Z",
+    status: "revoked",
+    intercept_id: null,
+    decided_by: "admin",
+    decided_from: "approval",
+    name_only_effective: false,
+    revoked_at: "2026-11-29T08:00:00Z",
+    revoked_reason: "operator",
+    created_at: "2026-11-28T08:00:00Z",
+  },
+];
+let nextMockTargetPinID = MOCK_TARGET_PIN_SEED.length + 1;
+const mockTargetPinsByScope = new Map<string, TargetPin[]>();
+function mockTargetPinsFor(scope: string, isTask: boolean): TargetPin[] {
+  let pins = mockTargetPinsByScope.get(scope);
+  if (!pins) {
+    pins = MOCK_TARGET_PIN_SEED.map((seed) => ({
+      ...structuredClone(seed),
+      id: nextMockTargetPinID++,
+      task_id: isTask ? seed.task_id : null,
+      conversation_id: isTask ? null : 1,
+    }));
+    mockTargetPinsByScope.set(scope, pins);
+  }
+  return pins;
+}
+
+const mockLessons: TaskLesson[] = [
+  {
+    id: 1,
+    kind: "pitfall",
+    cue: "Login form returns 200 for both valid and invalid users",
+    action: "Compare response length and timing instead of status codes for user enumeration",
+    category_id: 1,
+    company_id: 0,
+    status: "active",
+    support: 3,
+    evidence: ["finding:12", "finding:18", "retest:4 (confirmed)"],
+  },
+  {
+    id: 2,
+    kind: "technique",
+    cue: "GraphQL endpoint with introspection disabled",
+    action: "Try field suggestions in error messages to recover the schema",
+    category_id: 1,
+    company_id: 0,
+    status: "candidate",
+    support: 1,
+    evidence: ["finding:21"],
+  },
+];
+
+const mockRewriteRules: RewriteRule[] = [
+  {
+    id: 1,
+    name: "Inject staging auth",
+    enabled: true,
+    phase: "request",
+    priority: 10,
+    matchers: { host: "staging.example.test" },
+    actions: [{ type: "set_header", name: "Authorization", sensitive: true, value_set: true }],
+    note: "Bearer token for the staging tenant",
+    created_at: "2026-11-20T08:00:00Z",
+    updated_at: "2026-11-20T08:00:00Z",
+  },
+];
+let nextMockRewriteRuleID = mockRewriteRules.length + 1;
+
+// Mirrors the server: sensitive values are stored but never returned.
+function mockRewriteRuleView(rule: RewriteRule): RewriteRule {
+  return {
+    ...rule,
+    actions: rule.actions.map((a) =>
+      a.sensitive
+        ? { type: a.type, name: a.name, regex: a.regex, sensitive: true, value_set: a.type !== "delete_header" }
+        : a,
+    ),
+  };
+}
 
 const mockSkillGaps: SkillGap[] = [
   { skill: "graphql-introspection", agent_key: "recon", category_id: 1, misses: 14, hits: 0, last_seen: 1793671800 },
@@ -2744,6 +2906,87 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       cache_write_tokens: 0,
       daily: [],
     };
+
+  // ── coverage frontier / lessons / target pins ──
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "frontier" && seg.length === 4 && m === "GET") {
+    return mockFrontierReport(seg[1], Math.min(200, Math.max(1, Number(q.get("limit")) || 50)));
+  }
+  if (seg[0] === "tasks" && seg[2] === "coverage" && seg[3] === "waive" && seg.length === 4 && m === "POST") {
+    const reason = String(b.reason ?? "").trim();
+    const keys = Array.isArray(b.cells) ? (b.cells as { surface: string; risk_area: string; actor?: string }[]) : [];
+    if (!reason) throw new Error("a waiver reason is required");
+    if (keys.length === 0) throw new Error("at least one frontier cell is required");
+    let waived = 0;
+    for (const cell of mockFrontierFor(seg[1])) {
+      const hit = keys.some(
+        (k) => k.surface === cell.surface && k.risk_area === cell.risk_area && (k.actor ?? "") === (cell.actor ?? ""),
+      );
+      if (hit && (cell.state === "untested" || cell.state === "running")) {
+        cell.state = "waived";
+        cell.waiver_reason = reason;
+        cell.waived_by = "APEX";
+        cell.updated_at = new Date().toISOString();
+        waived++;
+      }
+    }
+    return { waived, frontier: mockFrontierReport(seg[1]) };
+  }
+  if (seg[0] === "tasks" && seg[2] === "lessons" && seg.length === 3 && m === "GET") return mockLessons;
+  if (seg[0] === "tasks" && seg[2] === "lessons" && seg[3] === "extract" && m === "POST") return { extracted: 0 };
+  if ((seg[0] === "tasks" || seg[0] === "conversations") && seg[2] === "target-pins") {
+    // Mock task ids are strings, so pins are kept per scope path instead of by numeric id.
+    const pins = mockTargetPinsFor(`${seg[0]}/${seg[1]}`, seg[0] === "tasks");
+    if (seg.length === 3 && m === "GET") return [...pins].sort((x, y) => y.id - x.id);
+    if (seg.length === 5 && seg[4] === "revoke" && m === "POST") {
+      const pin = pins.find((p) => p.id === Number(seg[3]));
+      if (pin && pin.status === "active") {
+        pin.status = "revoked";
+        pin.revoked_at = new Date().toISOString();
+        pin.revoked_reason = "operator";
+      }
+      return { ok: true, pin_id: Number(seg[3]) };
+    }
+  }
+  if (path === "/companies/reattribute" && m === "POST") return { ok: true };
+
+  // ── traffic rewrite rules: new rules start disabled, sensitive values are never returned ──
+  if (path === "/traffic/rewrite-rules" && m === "GET") return { rules: mockRewriteRules.map(mockRewriteRuleView) };
+  if (path === "/traffic/rewrite-rules" && m === "POST") {
+    if (!String(b.name ?? "").trim()) throw new Error("invalid rewrite rule: name cannot be empty");
+    const now = new Date().toISOString();
+    const rule: RewriteRule = {
+      ...(b as unknown as RewriteRule),
+      id: nextMockRewriteRuleID++,
+      enabled: false,
+      created_at: now,
+      updated_at: now,
+    };
+    mockRewriteRules.push(rule);
+    return mockRewriteRuleView(rule);
+  }
+  if (seg[0] === "traffic" && seg[1] === "rewrite-rules" && seg.length >= 3) {
+    const rule = mockRewriteRules.find((r) => r.id === Number(seg[2]));
+    if (!rule) throw new Error("rewrite rule not found");
+    if (seg.length === 4 && seg[3] === "toggle" && m === "POST") {
+      rule.enabled = b.enabled === true;
+      return { ok: true, enabled: rule.enabled };
+    }
+    if (seg.length === 3 && m === "PUT") {
+      const next = b as unknown as RewriteRule;
+      // Keep a stored sensitive value when the update leaves it out, like the server does.
+      const actions = (next.actions ?? []).map((a) => {
+        if (!a.sensitive || a.value !== undefined) return a;
+        const stored = rule.actions.find((o) => o.sensitive && o.type === a.type && o.name === a.name);
+        return { ...a, value: stored?.value ?? "" };
+      });
+      Object.assign(rule, { ...next, actions, id: rule.id, updated_at: new Date().toISOString() });
+      return mockRewriteRuleView(rule);
+    }
+    if (seg.length === 3 && m === "DELETE") {
+      mockRewriteRules.splice(mockRewriteRules.indexOf(rule), 1);
+      return { deleted: rule.id };
+    }
+  }
 
   // ── proxy pool: one entry is active at a time, and only an enabled entry can be activated ──
   if (path === "/proxy-pool" && m === "GET") return mockProxyPool;

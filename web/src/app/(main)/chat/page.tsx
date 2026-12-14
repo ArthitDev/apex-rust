@@ -7,6 +7,7 @@ import {
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  CrosshairIcon,
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
@@ -26,6 +27,7 @@ import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/
 import { MentionTextarea } from "@/components/mention-textarea";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { TargetPinsPanel } from "@/components/target-pins-panel";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
 import {
@@ -41,6 +43,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -886,6 +889,7 @@ const ConversationItem = React.memo(function ConversationItem({
   onSelectedForDeleteChange: (id: number, checked: boolean) => void;
 }) {
   const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [pinsOpen, setPinsOpen] = React.useState(false);
   const renameInputRef = React.useRef<HTMLInputElement>(null);
   const cancelRenameRef = React.useRef(false);
   const pinned = conversationIsPinned(conv);
@@ -989,6 +993,10 @@ const ConversationItem = React.memo(function ConversationItem({
               {pinned ? <PinOffIcon /> : <PinIcon />}
               {pinned ? t("Unpin") : t("Pin")}
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setPinsOpen(true)}>
+              <CrosshairIcon />
+              {t("Target pins")}
+            </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
@@ -999,6 +1007,15 @@ const ConversationItem = React.memo(function ConversationItem({
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <Dialog open={pinsOpen} onOpenChange={setPinsOpen}>
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{conv.title || t("New conversation")}</DialogTitle>
+            <DialogDescription>{t("Hosts this conversation's agent was approved to reach.")}</DialogDescription>
+          </DialogHeader>
+          {pinsOpen && <TargetPinsPanel scope={{ kind: "conversation", id: String(conv.id) }} />}
+        </DialogContent>
+      </Dialog>
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>

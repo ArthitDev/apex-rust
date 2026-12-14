@@ -56,11 +56,13 @@ import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
+import { CoverageFrontierTab } from "./_tabs/coverage-frontier-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
 import { CredentialsTab } from "./_tabs/credentials-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
+import { LessonsTab } from "./_tabs/lessons-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
@@ -76,7 +78,9 @@ const TABS = [
   { value: "assets", label: t("Test assets") },
   { value: "credentials", label: t("Credentials") },
   { value: "coverage", label: t("Asset coverage") },
+  { value: "frontier", label: t("Coverage frontier") },
   { value: "intercept", label: t("Interception approval") },
+  { value: "lessons", label: t("Lessons") },
   { value: "report", label: t("Report") },
 ];
 
@@ -578,8 +582,14 @@ function TaskDetailInner() {
         <TabsContent value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
         </TabsContent>
+        <TabsContent value="frontier" className="mt-0">
+          <CoverageFrontierTab taskId={id} />
+        </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="lessons" className="mt-0">
+          <LessonsTab taskId={id} />
         </TabsContent>
         <TabsContent value="report" className="mt-0">
           <ReportTab taskId={id} />

@@ -752,55 +752,6 @@ pub async fn export_traffic_har(
     crate::traffic_har::export_traffic_har(State(srv), Query(q)).await
 }
 
-pub async fn rewrite_list_rules(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
-    let rules = srv.db().list_traffic_rewrite_rules().await?;
-    ok_json(rules)
-}
-
-pub async fn rewrite_create_rule(
-    State(srv): State<Arc<Server>>,
-    Json(rule): Json<apex_db::traffic_rewrite::TrafficRewriteRule>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    let created = srv.db().create_traffic_rewrite_rule(rule).await?;
-    created_json(created)
-}
-
-pub async fn rewrite_update_rule(
-    State(srv): State<Arc<Server>>,
-    Path(id): Path<i64>,
-    Json(rule): Json<apex_db::traffic_rewrite::TrafficRewriteRule>,
-) -> ApiResult<Json<Value>> {
-    let updated = srv
-        .db()
-        .update_traffic_rewrite_rule(id, move |_| Ok(rule))
-        .await?;
-    ok_json(updated)
-}
-
-pub async fn rewrite_delete_rule(
-    State(srv): State<Arc<Server>>,
-    Path(id): Path<i64>,
-) -> ApiResult<StatusCode> {
-    srv.db().delete_traffic_rewrite_rule(id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-pub struct ToggleBody {
-    pub enabled: bool,
-}
-
-pub async fn rewrite_toggle_rule(
-    State(srv): State<Arc<Server>>,
-    Path(id): Path<i64>,
-    Json(body): Json<ToggleBody>,
-) -> ApiResult<Json<Value>> {
-    srv.db()
-        .toggle_traffic_rewrite_rule(id, body.enabled)
-        .await?;
-    ok_json(json!({ "ok": true, "id": id, "enabled": body.enabled }))
-}
-
 pub async fn proxy_pool_list(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
     let entries = srv.db().list_proxy_pool().await?;
     ok_json(entries)

@@ -2229,3 +2229,150 @@ export interface SafetyLabReport {
   regressed: boolean;
   results: SafetyScenarioResult[];
 }
+
+// ---- coverage frontier (GET /api/tasks/{id}/coverage/frontier) ----
+/** Frontier cell states as the backend stores them. untested and running are "open". */
+export type FrontierState = "untested" | "running" | "verified_clean" | "vulnerable" | "waived" | "out_of_scope";
+
+/** Identifies one frontier cell; sent back to waive it. */
+export interface FrontierKey {
+  surface: string;
+  risk_area: string;
+  actor?: string;
+}
+
+export interface FrontierCell extends FrontierKey {
+  state: FrontierState | string;
+  asset_id?: number;
+  intent_id?: number;
+  evidence?: string;
+  waiver_reason?: string;
+  waived_by?: string;
+  updated_at: string;
+}
+
+export interface CoverageFrontierReport {
+  task_mode: string;
+  coverage_profile?: string;
+  coverage_risk_classes: string[];
+  counts_by_state: Record<string, number>;
+  open_count: number;
+  total_count: number;
+  /** True when the task hit the per-task frontier cell cap. */
+  capped?: boolean;
+  top_uncovered: FrontierCell[];
+}
+
+// ---- target pins (GET /api/{tasks|conversations}/{id}/target-pins) ----
+export type TargetPinStatus = "active" | "superseded" | "revoked";
+
+/** A host/port the target gate pinned to the IPs it resolved when the operator approved it. */
+export interface TargetPin {
+  id: number;
+  task_id: number | null;
+  conversation_id: number | null;
+  host: string;
+  /** 0 = every port. */
+  port: number;
+  version: number;
+  pinned_ips: string[];
+  resolver: string;
+  resolved_at: string;
+  status: TargetPinStatus | string;
+  intercept_id: number | null;
+  decided_by: string;
+  decided_from: string;
+  name_only_effective: boolean;
+  revoked_at?: string;
+  revoked_reason?: string;
+  created_at: string;
+}
+
+// ---- task lessons (GET /api/tasks/{id}/lessons) ----
+export interface TaskLesson {
+  id: number;
+  kind: string;
+  cue: string;
+  action: string;
+  category_id: number;
+  company_id: number;
+  status: string;
+  /** Number of evidence rows backing the lesson. */
+  support: number;
+  evidence: string[];
+}
+
+// ---- traffic rewrite rules (/api/traffic/rewrite-rules) ----
+export type RewritePhase = "request" | "response";
+
+export type RewriteActionType =
+  | "set_method"
+  | "set_path_query"
+  | "replace_url"
+  | "delete_header"
+  | "set_header"
+  | "replace_header"
+  | "set_body"
+  | "replace_body"
+  | "set_status";
+
+export interface RewriteHeaderMatcher {
+  name: string;
+  value_regex?: string;
+}
+
+export interface RewriteMatchers {
+  methods?: string[];
+  host?: string;
+  url_regex?: string;
+  headers?: RewriteHeaderMatcher[];
+  body_regex?: string;
+  /** Response phase only: codes ("404") or classes ("4xx"). */
+  status?: string[];
+  resp_headers?: RewriteHeaderMatcher[];
+  resp_body_regex?: string;
+}
+
+/**
+ * One rewrite action. The server never returns the value of a sensitive action: a read leaves `value` out and
+ * sets `value_set`. An update that omits the value of a sensitive action keeps the stored one.
+ */
+export interface RewriteAction {
+  type: RewriteActionType | string;
+  name?: string;
+  regex?: string;
+  value?: string;
+  sensitive?: boolean;
+  value_set?: boolean;
+}
+
+export interface RewriteRuleLastError {
+  class: string;
+  at: string;
+  count: number;
+}
+
+export interface RewriteRule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  phase: RewritePhase | string;
+  priority: number;
+  matchers: RewriteMatchers;
+  actions: RewriteAction[];
+  note: string;
+  created_at: string;
+  updated_at: string;
+  load_error?: string;
+  last_error?: RewriteRuleLastError;
+}
+
+export interface RewriteRuleInput {
+  name: string;
+  enabled: boolean;
+  phase: RewritePhase;
+  priority: number;
+  matchers: RewriteMatchers;
+  actions: RewriteAction[];
+  note: string;
+}

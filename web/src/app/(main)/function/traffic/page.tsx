@@ -58,6 +58,7 @@ import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import { ProxyPoolPanel } from "./_components/proxy-pool-panel";
 import { ReplayPanel } from "./_components/replay-panel";
+import { RewriteRulesPanel } from "./_components/rewrite-rules-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
 import { createTrafficPageState, type TrafficViewTab, trafficPageReducer } from "./_state/traffic-page.reducer";
@@ -452,11 +453,16 @@ export default function TrafficPage() {
         <TabsList className="w-fit">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
           <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
+          <TabsTrigger value="rewrite">{t("Rewrite rules")}</TabsTrigger>
           <TabsTrigger value="proxy-pool">{t("Proxy pool")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
           <TamperHooksPanel recentExchanges={exchanges} />
+        </TabsContent>
+
+        <TabsContent value="rewrite" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
+          <RewriteRulesPanel />
         </TabsContent>
 
         <TabsContent value="proxy-pool" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">

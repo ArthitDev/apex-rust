@@ -14,6 +14,7 @@ use crate::handlers::{
 };
 use crate::middleware::{cors_mw, no_store_mw, require_auth_mw, security_headers_mw};
 use crate::perm::{Perm, RoutePerms};
+use crate::traffic_rewrite;
 use crate::webui::webui_fallback;
 use crate::Server;
 
@@ -197,9 +198,9 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/traffic/replay", post(traffic::replay_traffic), Perm::Authenticated, "POST /api/traffic/replay");
     api = reg!(api, "/api/traffic/import/har", post(traffic::import_traffic_har), Perm::Authenticated, "POST /api/traffic/import/har");
     api = reg!(api, "/api/traffic/export/har", get(traffic::export_traffic_har), Perm::Authenticated, "GET /api/traffic/export/har");
-    api = reg!(api, "/api/traffic/rewrite-rules", get(traffic::rewrite_list_rules).post(traffic::rewrite_create_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules");
-    api = reg!(api, "/api/traffic/rewrite-rules/{id}", put(traffic::rewrite_update_rule).delete(traffic::rewrite_delete_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules/{id}");
-    api = reg!(api, "/api/traffic/rewrite-rules/{id}/toggle", post(traffic::rewrite_toggle_rule), Perm::Authenticated, "POST /api/traffic/rewrite-rules/{id}/toggle");
+    api = reg!(api, "/api/traffic/rewrite-rules", get(traffic_rewrite::rewrite_list_rules).post(traffic_rewrite::rewrite_create_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules");
+    api = reg!(api, "/api/traffic/rewrite-rules/{id}", put(traffic_rewrite::rewrite_update_rule).delete(traffic_rewrite::rewrite_delete_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules/{id}");
+    api = reg!(api, "/api/traffic/rewrite-rules/{id}/toggle", post(traffic_rewrite::rewrite_toggle_rule), Perm::Authenticated, "POST /api/traffic/rewrite-rules/{id}/toggle");
     api = reg!(api, "/api/proxy-pool", get(traffic::proxy_pool_list).post(traffic::proxy_pool_create), Perm::Authenticated, "ANY /api/proxy-pool");
     api = reg!(api, "/api/proxy-pool/{id}", patch(traffic::proxy_pool_update).delete(traffic::proxy_pool_delete), Perm::Authenticated, "ANY /api/proxy-pool/{id}");
     api = reg!(api, "/api/proxy-pool/{id}/activate", post(traffic::proxy_pool_activate), Perm::Authenticated, "POST /api/proxy-pool/{id}/activate");

@@ -72,6 +72,7 @@ import type {
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
+  CoverageFrontierReport,
   CoverageGraphData,
   DailyTokenBucket,
   DeleteTaskOptions,
@@ -94,6 +95,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  FrontierKey,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -126,6 +128,8 @@ import type {
   ProxyPoolEntryInput,
   RbacUser,
   RbacUsersResponse,
+  RewriteRule,
+  RewriteRuleInput,
   SafetyLabReport,
   SafetyScenario,
   SecurityAuditEvent,
@@ -150,6 +154,7 @@ import type {
   TamperHookVersion,
   TargetExemption,
   TargetExemptionChange,
+  TargetPin,
   Task,
   TaskArchive,
   TaskArchivePage,
@@ -160,6 +165,7 @@ import type {
   TaskCredential,
   TaskCredentialInput,
   TaskGoal,
+  TaskLesson,
   TaskLLMResolutions,
   TaskNode,
   TaskScopeRow,
@@ -428,6 +434,15 @@ export const api = {
       })),
     ),
 
+  // Target pins: host/port approvals the target gate pinned to resolved IPs, scoped to one task or conversation.
+  taskTargetPins: (taskId: string) => get<TargetPin[] | null>(`/tasks/${taskId}/target-pins`).then(arr),
+  revokeTaskTargetPin: (taskId: string, pinId: number) =>
+    post<{ ok: boolean; pin_id: number }>(`/tasks/${taskId}/target-pins/${pinId}/revoke`),
+  conversationTargetPins: (conversationId: string) =>
+    get<TargetPin[] | null>(`/conversations/${conversationId}/target-pins`).then(arr),
+  revokeConversationTargetPin: (conversationId: string, pinId: number) =>
+    post<{ ok: boolean; pin_id: number }>(`/conversations/${conversationId}/target-pins/${pinId}/revoke`),
+
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
@@ -661,6 +676,25 @@ export const api = {
   toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
+  // Coverage frontier (surface x risk area cells) of a coverage-mode task; limit is 1..200 server-side.
+  taskCoverageFrontier: (taskId: string, limit = 50) =>
+    get<CoverageFrontierReport>(`/tasks/${taskId}/coverage/frontier?limit=${limit}`).then((r) => ({
+      ...r,
+      coverage_risk_classes: arr(r.coverage_risk_classes),
+      counts_by_state: r.counts_by_state ?? {},
+      top_uncovered: arr(r.top_uncovered),
+    })),
+  // Waives open frontier cells; the reason is mandatory and recorded with the waiver.
+  waiveTaskCoverageFrontier: (taskId: string, cells: FrontierKey[], reason: string) =>
+    post<{ waived: number; frontier: CoverageFrontierReport }>(`/tasks/${taskId}/coverage/waive`, { cells, reason }),
+  // Lessons learned that apply to this task's category and companies.
+  taskLessons: (taskId: string, limit = 50) =>
+    get<TaskLesson[] | null>(`/tasks/${taskId}/lessons?limit=${limit}`).then((r) =>
+      arr(r).map((lesson) => ({ ...lesson, evidence: arr(lesson.evidence) })),
+    ),
+  // Extracts lessons from this task's findings and retests; returns how many were written.
+  extractTaskLessons: (taskId: string) => post<{ extracted: number }>(`/tasks/${taskId}/lessons/extract`),
+
   // Test scope list of this task (including scopes inherited from source tasks).
   taskScope: (id: string) =>
     get<unknown>(`/tasks/${id}/scope`).then((r) => ({ scope: unwrapList<TaskScopeRow>(r, "scope") })),
@@ -778,6 +812,8 @@ export const api = {
 
   // ---- companies (company + asset scope; the single source of ownership) ----
   companies: () => get<Company[]>("/companies").then(arr),
+  // Recomputes which company owns each asset from the current company scopes.
+  reattributeCompanies: () => post<{ ok: boolean }>("/companies/reattribute"),
   createCompany: (name: string, scope: CompanyScopeRule[]) =>
     post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
       "/companies",
@@ -1180,6 +1216,17 @@ export const api = {
   updateTrafficHook: (id: number, body: TamperHookInput) => put<TamperHook>(`/traffic/hooks/${id}`, body),
   deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
   toggleTrafficHook: (id: number, enabled: boolean) => post<TamperHook>(`/traffic/hooks/${id}/toggle`, { enabled }),
+  trafficRewriteRules: () =>
+    get<{ rules?: RewriteRule[] | null }>("/traffic/rewrite-rules").then((r) =>
+      arr(r.rules).map((rule) => ({ ...rule, matchers: rule.matchers ?? {}, actions: arr(rule.actions) })),
+    ),
+  // New rules are always stored disabled; enable them with toggleTrafficRewriteRule.
+  createTrafficRewriteRule: (body: RewriteRuleInput) => post<RewriteRule>("/traffic/rewrite-rules", body),
+  updateTrafficRewriteRule: (id: number, body: RewriteRuleInput) =>
+    put<RewriteRule>(`/traffic/rewrite-rules/${id}`, body),
+  deleteTrafficRewriteRule: (id: number) => del<{ deleted: number }>(`/traffic/rewrite-rules/${id}`),
+  toggleTrafficRewriteRule: (id: number, enabled: boolean) =>
+    post<{ ok: boolean; enabled: boolean }>(`/traffic/rewrite-rules/${id}/toggle`, { enabled }),
   trafficHookVersions: (id: number) =>
     get<unknown>(`/traffic/hooks/${id}/versions`).then((r) => ({
       versions: unwrapList<TamperHookVersion>(r, "versions"),

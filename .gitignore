@@ -10,3 +10,5 @@ web/out/
 # Local runtime files
 /pid
 /tok
+/data/
+/keys/
