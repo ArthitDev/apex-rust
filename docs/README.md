@@ -53,6 +53,7 @@
 | [`MCP-CONTAINERS.th.md`](security/MCP-CONTAINERS.th.md) | การรัน MCP servers ภายในคอนเทนเนอร์ |
 | [`network-access.th.md`](security/network-access.th.md) | การควบคุมการเข้าถึงเครือข่ายและ Egress |
 | [`managed-execution-scope-and-audit.th.md`](security/managed-execution-scope-and-audit.th.md) | ขอบเขตการรันแบบควบคุมและการตรวจสอบย้อนหลัง (Audit) |
+| [`security-governance.th.md`](security/security-governance.th.md) | RBAC, Emergency Stop, Threat-Intel Hub (C01), Detection Validation (C05) และ Ed25519 Policy Bundles (C06) |
 | [`runtime-script-targets.th.md`](security/runtime-script-targets.th.md) | การตรวจสอบเป้าหมายในสคริปต์ขณะรัน |
 | [`operator-advisory-review.th.md`](security/operator-advisory-review.th.md) | ระบบรีวิวและอนุมัติคำแนะนำโดย Operator |
 

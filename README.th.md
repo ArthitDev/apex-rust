@@ -40,6 +40,7 @@ APEX เป็นแพลตฟอร์มที่ติดตั้งบน
 เริ่มจากโฟลเดอร์หลักของโครงการ ใช้ Rust ที่รองรับ edition 2024 ส่วนการทดสอบหน้าเว็บต้องใช้ Node.js 20 ขึ้นไปและ npm
 
 ```sh
+cargo test -p apex-guard
 cargo test -p apex-server --lib task_archives::
 ```
 

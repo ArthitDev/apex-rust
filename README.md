@@ -40,6 +40,7 @@ The [storage guide](docs/operations/task-archive-storage.th.md) covers S3 config
 Run the following checks from the repository root. The Rust workspace uses edition 2024. The web tests require Node.js 20 or newer and npm.
 
 ```sh
+cargo test -p apex-guard
 cargo test -p apex-server --lib task_archives::
 ```
 
