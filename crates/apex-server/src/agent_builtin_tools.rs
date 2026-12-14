@@ -284,16 +284,32 @@ impl CoreTool for GrepTool {
 // Shared HTTP / SSRF / Proxy / Text utilities
 // ---------------------------------------------------------------------------
 
+pub(crate) fn resolve_mitm_ca_cert_path(data_dir: &Path) -> Option<PathBuf> {
+    let mitm = data_dir.join("_ca").join(apex_traffic::ca::CA_CERT_NAME);
+    if mitm.is_file() {
+        return Some(mitm);
+    }
+    let legacy = data_dir.join("ca-cert.pem");
+    legacy.is_file().then_some(legacy)
+}
+
 fn normalize_proxy_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.contains("://") {
-        Some(trimmed.to_string())
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
     } else {
-        Some(format!("http://{trimmed}"))
+        format!("http://{trimmed}")
+    };
+    if let Ok(mut u) = Url::parse(&with_scheme) {
+        if matches!(u.host_str(), Some("0.0.0.0") | Some("[::]") | Some("::")) {
+            let _ = u.set_host(Some("127.0.0.1"));
+        }
+        return Some(u.to_string());
     }
+    Some(with_scheme)
 }
 
 fn effective_user_agent() -> String {
@@ -717,8 +733,7 @@ impl WebFetchTool {
         let Some(c) = &self.ctx else {
             return Ok(WebFetchConfig::default());
         };
-        let ca = c.env.data_dir.join("ca-cert.pem");
-        let ca_cert_path = ca.is_file().then_some(ca);
+        let ca_cert_path = resolve_mitm_ca_cert_path(&c.env.data_dir);
 
         let mut scope_domains = Vec::new();
         let mut scope_cidrs = Vec::new();
@@ -1232,8 +1247,7 @@ impl WebSearchTool {
         }
 
         if let Some(c) = &self.ctx {
-            let ca = c.env.data_dir.join("ca-cert.pem");
-            if ca.is_file() {
+            if let Some(ca) = resolve_mitm_ca_cert_path(&c.env.data_dir) {
                 cfg.ca_cert_path = Some(ca);
             }
             if let Ok(Some(v)) = c.env.db.get_setting("web_search_backend").await {
@@ -2713,5 +2727,30 @@ mod tests {
             .await
             .expect_err("invalid regex must fail");
         assert!(bad.contains("invalid regex"), "{bad}");
+    }
+
+    #[test]
+    fn resolve_mitm_ca_cert_and_proxy_url_normalization() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(resolve_mitm_ca_cert_path(dir.path()).is_none());
+
+        let legacy = dir.path().join("ca-cert.pem");
+        std::fs::write(&legacy, b"legacy").unwrap();
+        assert_eq!(resolve_mitm_ca_cert_path(dir.path()), Some(legacy));
+
+        let ca_dir = dir.path().join("_ca");
+        std::fs::create_dir_all(&ca_dir).unwrap();
+        let mitm = ca_dir.join(apex_traffic::ca::CA_CERT_NAME);
+        std::fs::write(&mitm, b"mitm").unwrap();
+        assert_eq!(resolve_mitm_ca_cert_path(dir.path()), Some(mitm));
+
+        assert_eq!(
+            normalize_proxy_url("0.0.0.0:8788").as_deref(),
+            Some("http://127.0.0.1:8788/")
+        );
+        assert_eq!(
+            normalize_proxy_url("http://[::]:8788").as_deref(),
+            Some("http://127.0.0.1:8788/")
+        );
     }
 }

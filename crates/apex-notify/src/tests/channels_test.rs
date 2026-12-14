@@ -17,8 +17,9 @@ use crate::tests::helpers::{batch_msg, single_msg, TestHttpServer};
 use crate::webhook::WebhookChannel;
 use crate::wecom::{WeComChannel, WECOM_MARKDOWN_LIMIT};
 use crate::{
-    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TELEGRAM,
-    KIND_WEBHOOK, KIND_WECOM,
+    format_bracketed_severity, format_with_severity, severity_label, KIND_DINGTALK, KIND_DISCORD,
+    KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TEAMS, KIND_TELEGRAM, KIND_WEBHOOK,
+    KIND_WECOM,
 };
 
 #[test]
@@ -420,6 +421,7 @@ fn test_registry_covers_all_kinds() {
         KIND_FEISHU,
         KIND_NTFY,
         KIND_SLACK,
+        KIND_TEAMS,
         KIND_TELEGRAM,
         KIND_WEBHOOK,
         KIND_WECOM,
@@ -463,4 +465,21 @@ fn test_telegram_keeps_untrusted_fields_on_one_line() {
     digest.items[0].name = "a\n2. Critical · fake entry".to_string();
     let (text, _) = telegram_html(&digest);
     assert!(!text.contains("\n2. Critical"));
+}
+
+#[test]
+fn test_severity_labels_info_and_empty() {
+    assert_eq!(severity_label("info"), "⚪ Info");
+    assert_eq!(severity_label("  info "), "⚪ Info");
+    assert_eq!(severity_label(""), "");
+    assert_eq!(format_bracketed_severity("", "No severity"), "No severity");
+    assert_eq!(
+        format_bracketed_severity("info", "Banner"),
+        "[⚪ Info] Banner"
+    );
+    assert_eq!(format_with_severity("", " · ", "Title"), "Title");
+    assert_eq!(
+        format_with_severity("info", " · ", "Title"),
+        "⚪ Info · Title"
+    );
 }

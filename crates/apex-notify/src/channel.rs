@@ -12,12 +12,13 @@ use crate::event::Message;
 use crate::feishu::FeishuChannel;
 use crate::ntfy::NtfyChannel;
 use crate::slack::SlackChannel;
+use crate::teams::TeamsChannel;
 use crate::telegram::TelegramChannel;
 use crate::webhook::WebhookChannel;
 use crate::wecom::WeComChannel;
 use crate::{
-    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TELEGRAM,
-    KIND_WEBHOOK, KIND_WECOM,
+    KIND_DINGTALK, KIND_DISCORD, KIND_EMAIL, KIND_FEISHU, KIND_NTFY, KIND_SLACK, KIND_TEAMS,
+    KIND_TELEGRAM, KIND_WEBHOOK, KIND_WECOM,
 };
 
 pub type ConfigMap = Map<String, Value>;
@@ -100,6 +101,7 @@ pub fn get_channel(kind: &str) -> Option<Box<dyn Channel>> {
         KIND_TELEGRAM => Some(Box::new(TelegramChannel)),
         KIND_EMAIL => Some(Box::new(EmailChannel)),
         KIND_SLACK => Some(Box::new(SlackChannel)),
+        KIND_TEAMS => Some(Box::new(TeamsChannel)),
         KIND_DISCORD => Some(Box::new(DiscordChannel)),
         KIND_NTFY => Some(Box::new(NtfyChannel)),
         _ => None,
@@ -118,6 +120,7 @@ pub fn kinds() -> Vec<&'static str> {
         KIND_FEISHU,
         KIND_NTFY,
         KIND_SLACK,
+        KIND_TEAMS,
         KIND_TELEGRAM,
         KIND_WEBHOOK,
         KIND_WECOM,

@@ -12,6 +12,7 @@ pub mod mask;
 pub mod ntfy;
 pub mod render;
 pub mod slack;
+pub mod teams;
 pub mod telegram;
 pub mod webhook;
 pub mod wecom;
@@ -38,6 +39,7 @@ pub const KIND_WEBHOOK: &str = "webhook";
 pub const KIND_TELEGRAM: &str = "telegram";
 pub const KIND_EMAIL: &str = "email";
 pub const KIND_SLACK: &str = "slack";
+pub const KIND_TEAMS: &str = "teams";
 pub const KIND_DISCORD: &str = "discord";
 pub const KIND_NTFY: &str = "ntfy";
 
@@ -57,12 +59,44 @@ pub fn severity_rank(severity: &str) -> i32 {
 }
 
 pub fn severity_label(severity: &str) -> String {
-    match severity {
+    match severity.trim() {
         "critical" => "🔴 Critical".to_string(),
         "high" => "🟠 High".to_string(),
         "medium" => "🟡 Medium".to_string(),
         "low" => "🔵 Low".to_string(),
-        _ => severity.to_string(),
+        "info" => "⚪ Info".to_string(),
+        trimmed => trimmed.to_string(),
+    }
+}
+
+/// Formats `text` prefixed by `severity_label(severity)` and `sep`, or returns `text`
+/// unchanged when the severity label is empty (so missing severity never emits `" · name"`).
+pub fn format_with_severity(severity: &str, sep: &str, text: &str) -> String {
+    format_with_severity_escaped(severity, sep, text, |s| s.to_string())
+}
+
+/// Formats `text` prefixed by an escaped `severity_label(severity)` and `sep`.
+pub fn format_with_severity_escaped(
+    severity: &str,
+    sep: &str,
+    text: &str,
+    esc: impl FnOnce(&str) -> String,
+) -> String {
+    let label = severity_label(severity);
+    if label.is_empty() {
+        text.to_string()
+    } else {
+        format!("{}{}{}", esc(&label), sep, text)
+    }
+}
+
+/// Formats `[label] text`, or returns `text` alone when `severity_label(severity)` is empty.
+pub fn format_bracketed_severity(severity: &str, text: &str) -> String {
+    let label = severity_label(severity);
+    if label.is_empty() {
+        text.to_string()
+    } else {
+        format!("[{}] {}", label, text)
     }
 }
 

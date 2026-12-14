@@ -23,6 +23,8 @@ async fn main() {
     let task_id = env::var("APEX_TASK_ID").unwrap_or_default().trim().to_string();
     let domains = parse_csv(&env::var("APEX_SCOPE_DOMAINS").unwrap_or_default());
     let cidrs = parse_csv(&env::var("APEX_SCOPE_CIDRS").unwrap_or_default());
+    let block_domains = parse_csv(&env::var("APEX_BLOCK_DOMAINS").unwrap_or_default());
+    let block_cidrs = parse_csv(&env::var("APEX_BLOCK_CIDRS").unwrap_or_default());
     let http_port = env_port("APEX_PROXY_PORT", DEFAULT_PROXY_PORT);
     let socks_port = env_port("APEX_SOCKS_PORT", DEFAULT_SOCKS_PORT);
     let mut log_path = env::var("APEX_EGRESS_LOG_PATH")
@@ -42,6 +44,11 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(err) = policy.with_blocked(&block_domains, &block_cidrs) {
+        logger.close();
+        eprintln!("[egress-proxy] invalid block policy: {err}");
+        std::process::exit(1);
+    }
 
     // Ranges no scope may open, set by both backends (loopback, link-local,
     // metadata; cluster ranges, or the Docker networks and bridge gateways).
@@ -62,9 +69,11 @@ async fn main() {
     let http_addr = format!("0.0.0.0:{http_port}");
     let socks_addr = format!("0.0.0.0:{socks_port}");
     eprintln!(
-        "[egress-proxy] task={task_id} http={http_addr} socks5={socks_addr} domains={} cidrs={} never={never_count}",
+        "[egress-proxy] task={task_id} http={http_addr} socks5={socks_addr} domains={} cidrs={} block_domains={} block_cidrs={} never={never_count}",
         domains.len(),
-        cidrs.len()
+        cidrs.len(),
+        block_domains.len(),
+        block_cidrs.len()
     );
 
     let proxy_clone = Arc::clone(&proxy);

@@ -13,7 +13,7 @@ use crate::markdown::{
     markdown_batch_intro, markdown_text, markdown_title, MARKDOWN_RESERVED_BYTES,
 };
 use crate::render::{asset_line, truncate_bytes};
-use crate::{severity_label, status_label, KIND_FEISHU};
+use crate::{format_with_severity_escaped, status_label, KIND_FEISHU};
 
 pub const FEISHU_MAX_CARD_BYTES: usize = 16000;
 pub const FEISHU_ENVELOPE_BYTES: usize = 113;
@@ -217,11 +217,13 @@ fn feishu_button(label: &str, url: &str) -> Value {
 }
 
 pub fn feishu_item_lines(it: &Item, lim: Limits) -> String {
-    let mut out = format!(
-        "**{} · {}**",
-        severity_label(&it.severity),
-        markdown_text(it.title(), 0)
+    let head = format_with_severity_escaped(
+        &it.severity,
+        " · ",
+        &markdown_text(it.title(), 0),
+        |s| markdown_text(s, 0),
     );
+    let mut out = format!("**{}**", head);
     if it.is_status_change() {
         out.push_str(&format!(
             "\n**Status change**: {} → {}",
@@ -246,12 +248,13 @@ pub fn feishu_item_lines(it: &Item, lim: Limits) -> String {
 }
 
 pub fn feishu_batch_line(it: &Item, index: usize, lim: Limits) -> String {
-    let mut line = format!(
-        "**{}. {} · {}**",
-        index,
-        severity_label(&it.severity),
-        markdown_text(it.title(), 0)
+    let head = format_with_severity_escaped(
+        &it.severity,
+        " · ",
+        &markdown_text(it.title(), 0),
+        |s| markdown_text(s, 0),
     );
+    let mut line = format!("**{}. {}**", index, head);
     let a = asset_line(&it.assets, lim.assets_shown);
     if !a.is_empty() {
         line.push_str(" — ");

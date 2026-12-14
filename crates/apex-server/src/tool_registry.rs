@@ -101,10 +101,11 @@ pub fn get_finding_traffic_schema() -> Value {
     )
 }
 
-/// The 14 cross-task orchestration tools (1-to-1 with
+/// The cross-task orchestration tools (1-to-1 with
 /// [`crate::orchestration::ORCHESTRATION_TOOLS`]) plus their seed bindings:
 /// everything defaults to the Auto agent, `bind_finding_traffic` to the
-/// reporter.
+/// reporter, and the read-only traffic tools (`traffic_surface`,
+/// `diff_identity`) to every agent that tests or reports on targets.
 pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
     let task_id = || s("task id");
     let auto: &'static [&'static str] = &["auto"];
@@ -231,6 +232,30 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
             description: crate::finding_workflow::BIND_FINDING_TRAFFIC_DESCRIPTION.to_string(),
             schema: crate::finding_workflow::bind_finding_traffic_schema(),
             agents: &["reporter"],
+        },
+        ToolDescriptor {
+            name: "traffic_surface",
+            description: "Summarize observed HTTP endpoints (method, url_template, hit counts, status codes, sample IDs) captured for a host.".to_string(),
+            schema: obj(
+                json!({
+                    "host": s("target host to summarize"),
+                    "limit": int("maximum endpoint groups to return (1-500, default 100)"),
+                }),
+                &["host"],
+            ),
+            agents: &["pentest", "worker", "planner", "auto", "reporter"],
+        },
+        ToolDescriptor {
+            name: "diff_identity",
+            description: "Compare two captured HTTP exchanges (baseline_id vs candidate_id) across status codes, response lengths, JSON keys, and body previews to verify authorization differences.".to_string(),
+            schema: obj(
+                json!({
+                    "baseline_id": s("baseline exchange ID (e.g. privileged actor)"),
+                    "candidate_id": s("candidate exchange ID (e.g. unauthenticated or lower-privileged actor)"),
+                }),
+                &["baseline_id", "candidate_id"],
+            ),
+            agents: &["pentest", "worker", "planner", "auto", "reporter"],
         },
     ]
 }
@@ -1050,6 +1075,91 @@ impl CoreTool for GetFindingTrafficTool {
     }
 }
 
+struct TrafficSurfaceTool {
+    srv: Weak<Server>,
+}
+
+#[async_trait]
+impl CoreTool for TrafficSurfaceTool {
+    fn name(&self) -> &str {
+        "traffic_surface"
+    }
+    fn description(&self) -> &str {
+        "Summarize observed HTTP endpoints captured for a host."
+    }
+    fn input_schema(&self) -> Value {
+        obj(
+            json!({
+                "host": s("target host to summarize"),
+                "limit": int("maximum endpoint groups to return (1-500, default 100)"),
+            }),
+            &["host"],
+        )
+    }
+    async fn execute(&self, _ctx: &Context, input: Value) -> Result<String, String> {
+        let srv = self.srv.upgrade().ok_or("server is shutting down")?;
+        let host = input
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .ok_or("host is required")?;
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(100) as usize;
+        let Some(tr) = srv.mgr.traffic() else {
+            return Ok("[]".to_string());
+        };
+        let list = tr.traffic_surface(host, limit).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
+    }
+}
+
+struct DiffIdentityTool {
+    srv: Weak<Server>,
+}
+
+#[async_trait]
+impl CoreTool for DiffIdentityTool {
+    fn name(&self) -> &str {
+        "diff_identity"
+    }
+    fn description(&self) -> &str {
+        "Compare two captured HTTP exchanges across status, length, JSON keys, and body previews."
+    }
+    fn input_schema(&self) -> Value {
+        obj(
+            json!({
+                "baseline_id": s("baseline exchange ID"),
+                "candidate_id": s("candidate exchange ID"),
+            }),
+            &["baseline_id", "candidate_id"],
+        )
+    }
+    async fn execute(&self, _ctx: &Context, input: Value) -> Result<String, String> {
+        let srv = self.srv.upgrade().ok_or("server is shutting down")?;
+        let base_id = input
+            .get("baseline_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("baseline_id is required")?;
+        let cand_id = input
+            .get("candidate_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("candidate_id is required")?;
+        let tr = srv
+            .mgr
+            .traffic()
+            .ok_or("traffic store is disabled")?;
+        let diff = tr.diff_identity(base_id, cand_id).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // custom tools (`command` / `script` / `http`)
 // ---------------------------------------------------------------------------
@@ -1256,6 +1366,24 @@ pub fn build_registry(srv: &Arc<Server>) -> Arc<ToolRegistry> {
                     srv: weak.clone(),
                     scope: scope.clone(),
                 }) as Arc<dyn CoreTool>)
+            }),
+        );
+    }
+    {
+        let weak = weak.clone();
+        reg.register(
+            "traffic_surface",
+            Arc::new(move |_scope: &RunScope| {
+                Some(Arc::new(TrafficSurfaceTool { srv: weak.clone() }) as Arc<dyn CoreTool>)
+            }),
+        );
+    }
+    {
+        let weak = weak.clone();
+        reg.register(
+            "diff_identity",
+            Arc::new(move |_scope: &RunScope| {
+                Some(Arc::new(DiffIdentityTool { srv: weak.clone() }) as Arc<dyn CoreTool>)
             }),
         );
     }
@@ -1497,9 +1625,14 @@ mod tests {
         let d = orchestration_descriptors();
         let bind = d.iter().find(|d| d.name == "bind_finding_traffic").unwrap();
         assert_eq!(bind.agents, &["reporter"]);
+        let traffic_tools = ["traffic_surface", "diff_identity"];
+        for name in traffic_tools {
+            let t = d.iter().find(|d| d.name == name).unwrap();
+            assert!(t.agents.contains(&"auto") && t.agents.contains(&"reporter"));
+        }
         assert!(
             d.iter()
-                .filter(|d| d.name != "bind_finding_traffic")
+                .filter(|d| d.name != "bind_finding_traffic" && !traffic_tools.contains(&d.name))
                 .all(|d| d.agents == ["auto"])
         );
     }

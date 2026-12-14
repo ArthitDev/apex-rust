@@ -701,6 +701,17 @@ pub async fn test_llm(
     };
 
     let params = resolve_probe_params(&body, saved.as_ref());
+    if let Err(err) = validate_llm_endpoint_url(&params.base_url, &params.proxy) {
+        return ok_json(probe_response_json(
+            false,
+            0,
+            &params.model,
+            Some(StatusCode::BAD_REQUEST.as_u16()),
+            Some(err),
+            None,
+            params.policy.as_ref(),
+        ));
+    }
     ok_json(execute_llm_probe(&params).await)
 }
 
@@ -837,6 +848,79 @@ fn profile_from_body(body: &Value) -> Result<apex_db::config::LLMProfile, ApiErr
     Ok(p)
 }
 
+pub fn validate_llm_endpoint_url(base_url: &str, proxy: &str) -> Result<(), String> {
+    let allow = std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default();
+    validate_llm_endpoint_url_with(base_url, proxy, &allow)
+}
+
+pub fn validate_llm_endpoint_url_with(
+    base_url: &str,
+    proxy: &str,
+    allow_raw: &str,
+) -> Result<(), String> {
+    let allow: std::collections::HashSet<String> = allow_raw
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for (label, raw) in [("base_url", base_url.trim()), ("proxy", proxy.trim())] {
+        if raw.is_empty() {
+            continue;
+        }
+        let u = url::Url::parse(raw)
+            .map_err(|e| format!("invalid LLM {label}: {e}"))?;
+        let Some(host_raw) = u.host_str() else {
+            return Err(format!("invalid LLM {label}: missing host"));
+        };
+        let host = host_raw.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+        let port = u.port_or_known_default().unwrap_or(match u.scheme() {
+            "https" => 443,
+            "socks5" | "socks5h" => 1080,
+            _ => 80,
+        });
+        let host_port = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+
+        // Allow Ollama's documented local endpoint without explicit allowlist.
+        if label == "base_url" && (host == "127.0.0.1" || host == "localhost") && port == 11434 {
+            continue;
+        }
+
+        let is_private = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_multicast()
+                        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || v6.is_multicast()
+                        || (v6.segments()[0] & 0xfe00) == 0xfc00
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            }
+        } else {
+            host == "localhost" || !host.contains('.')
+        };
+
+        if is_private && !allow.contains(&host_port) && !allow.contains(&host) {
+            return Err(format!(
+                "LLM {label} targets non-public address {host_port}; allowlist it in APEX_LLM_PRIVATE_ENDPOINTS"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn save_profile(
     State(srv): State<Arc<Server>>,
     Json(body): Json<Value>,
@@ -852,6 +936,9 @@ pub async fn save_profile(
         if let Ok(Some(existing)) = srv.db().profile_by_id(p.id).await {
             p.proxy = existing.proxy;
         }
+    }
+    if let Err(err) = validate_llm_endpoint_url(&p.base_url, &p.proxy) {
+        return Err(ApiError::bad_request(err));
     }
     let id = srv
         .db()
@@ -1598,6 +1685,22 @@ mod tests {
         assert_eq!(url, "http://127.0.0.1:9999/v1/chat/completions");
         assert_eq!(wire_body["max_completion_tokens"], json!(16));
         assert!(wire_body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn llm_private_endpoints_guard_allows_ollama_and_allowlisted() {
+        assert!(validate_llm_endpoint_url_with("http://127.0.0.1:11434/v1", "", "").is_ok());
+        assert!(validate_llm_endpoint_url_with("https://api.openai.com/v1", "", "").is_ok());
+        assert!(validate_llm_endpoint_url_with("http://127.0.0.1:9999/v1", "", "").is_err());
+        assert!(validate_llm_endpoint_url_with("http://192.168.1.50:8000/v1", "", "").is_err());
+        assert!(
+            validate_llm_endpoint_url_with(
+                "http://192.168.1.50:8000/v1",
+                "socks5://127.0.0.1:1080",
+                "192.168.1.50:8000,127.0.0.1:1080"
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]

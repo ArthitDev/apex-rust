@@ -230,12 +230,6 @@ impl DB {
         rows.iter().map(scan_proxy_pool_entry).collect()
     }
 
-    pub async fn get_proxy_pool_entry(&self, id: i64) -> Result<ProxyPoolEntry> {
-        let sql = format!("SELECT {PROXY_POOL_COLS} FROM proxy_pool WHERE id=$1");
-        let row = sqlx::query(&sql).bind(id).fetch_one(&self.pool).await?;
-        scan_proxy_pool_entry(&row)
-    }
-
     pub async fn create_proxy_pool_entry(
         &self,
         label: &str,
@@ -434,5 +428,41 @@ impl DB {
             Some(r) => Some((r.try_get(0)?, r.try_get(1)?)),
             None => None,
         })
+    }
+
+    pub async fn get_proxy_pool_entry(&self, id: i64) -> Result<ProxyPoolEntry> {
+        let _guard = PROXY_POOL_KEY_MU.read().await;
+        let sql = format!("SELECT {PROXY_POOL_COLS} FROM proxy_pool WHERE id=$1");
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_proxy_pool_err)?;
+        scan_proxy_pool_entry(&row)
+    }
+
+    pub async fn record_proxy_pool_check(
+        &self,
+        id: i64,
+        ok: bool,
+        egress_ip: Option<&str>,
+    ) -> Result<ProxyPoolEntry> {
+        let _guard = PROXY_POOL_KEY_MU.read().await;
+        let sql = format!(
+            "UPDATE proxy_pool
+                SET last_check_at=NOW(),
+                    last_check_ok=$2,
+                    egress_ip=COALESCE($3, egress_ip)
+              WHERE id=$1
+             RETURNING {PROXY_POOL_COLS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(ok)
+            .bind(egress_ip)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_proxy_pool_err)?;
+        scan_proxy_pool_entry(&row)
     }
 }

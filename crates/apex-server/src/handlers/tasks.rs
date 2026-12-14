@@ -89,6 +89,8 @@ pub struct CreateTaskBody {
     pub company_ids: Vec<i64>,
     #[serde(default)]
     pub target_gate: Option<bool>,
+    #[serde(default)]
+    pub turbo: Option<bool>,
 }
 
 pub fn validate_create_task_input(body: &CreateTaskBody) -> ApiResult<()> {
@@ -121,6 +123,7 @@ pub async fn create_task(
         source_task_ids: body.source_task_ids,
         company_ids: body.company_ids,
         target_gate: body.target_gate,
+        turbo: body.turbo,
         ..Default::default()
     };
     let task = srv
@@ -425,6 +428,8 @@ pub struct UpdateTaskBody {
     pub plan_quiet_mode: Option<bool>,
     #[serde(default)]
     pub target_gate: Option<bool>,
+    #[serde(default)]
+    pub turbo: Option<bool>,
 }
 
 pub async fn update_task_metadata(
@@ -437,6 +442,7 @@ pub async fn update_task_metadata(
         pinned: body.pinned,
         plan_quiet_mode: body.plan_quiet_mode,
         target_gate: body.target_gate,
+        turbo: body.turbo,
         ..Default::default()
     };
     let task = srv
@@ -445,6 +451,68 @@ pub async fn update_task_metadata(
         .await?
         .ok_or_else(|| ApiError::not_found("task not found"))?;
     ok_json(task)
+}
+
+#[derive(Deserialize)]
+pub struct DreamerToggleBody {
+    pub enabled: bool,
+}
+
+pub async fn get_task_dreamer(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let _ = srv
+        .db()
+        .get_task(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("task not found"))?;
+    let state = srv.db().get_dreamer_state(id).await?;
+    ok_json(state)
+}
+
+pub async fn put_task_dreamer(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<i64>,
+    Json(body): Json<DreamerToggleBody>,
+) -> ApiResult<Json<Value>> {
+    let _ = srv
+        .db()
+        .get_task(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("task not found"))?;
+    let state = srv.db().set_dreamer_enabled(id, body.enabled).await?;
+    ok_json(state)
+}
+
+pub async fn list_task_dreamer_batches(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let _ = srv
+        .db()
+        .get_task(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("task not found"))?;
+    let batches = srv.db().list_dreamer_batches(id, 50).await?;
+    ok_json(json!({ "batches": batches }))
+}
+
+pub async fn run_task_dreamer(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let task = srv
+        .db()
+        .get_task(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("task not found"))?;
+    let batch = srv
+        .db()
+        .run_dreamer_pass(id, task.exploration_id)
+        .await?;
+    let state = srv.db().get_dreamer_state(id).await?;
+    ok_json(json!({ "state": state, "batch": batch }))
 }
 
 #[derive(Deserialize)]

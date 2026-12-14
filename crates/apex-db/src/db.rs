@@ -476,6 +476,7 @@ impl DB {
         self.seed_default_intercept_rules_v4().await?;
         self.seed_default_intercept_rules_v5().await?;
         self.seed_default_intercept_rules_v6().await?;
+        self.seed_default_intercept_rules_v7().await?;
         self.seed_default_asset_intercept_rules().await?;
         self.seed_target_gate_exemptions().await?;
         Ok(())
@@ -725,6 +726,55 @@ impl DB {
                 .map_err(|e| DbError::Other(format!("rule {name:?}: {e}")))?;
         }
         self.set_setting("intercept_default_rules_v6", "done").await
+    }
+
+    async fn seed_default_intercept_rules_v7(&self) -> Result<()> {
+        if self
+            .get_setting("intercept_default_rules_v7")
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("done")
+        {
+            return Ok(());
+        }
+        let rules = [
+            (
+                "[built-in] Target-supplied Python deserialization",
+                r"(?i)(?:\bimport\s+pickle\b|\bpickle\.(?:loads?|Unpickler)\b|\bpython\d*\s+-m\s+pickle\b|\b(?:joblib|dill|cloudpickle)\.loads?\b|\bshelve\.open\b|\bdbm\.open\b|\bmarshal\.loads\b|\btorch\.load\b|\byaml\.(?:unsafe_load|full_load)\b|\byaml\.load\s*\([^)]*(?:Unsafe|Full)Loader|\ballow_pickle\s*=\s*True\b|\bread_pickle\s*\()",
+                "Approval needed: loading serialized Python objects (pickle/joblib/dill/torch/unsafe YAML) executes arbitrary code from untrusted target data.",
+            ),
+            (
+                "[built-in] Python startup path override",
+                r"(?i)(?:\bsitecustomize\b|\busercustomize\b|\bPYTHONPATH\s*=|\bsite\.addsitedir\s*\()",
+                "Approval needed: Python startup hooks or PYTHONPATH overrides execute code automatically before the main script runs.",
+            ),
+            (
+                "[built-in] Target-supplied package install",
+                r"(?i)(?:\bpip\d*\s+install\b[^\n]*(?:\s(?:\./|/|\.\./|git\+)|\s(?:--index-url|--extra-index-url|--find-links|-i)(?:\s|=))|\bnpm\s+ci\b|\bnpm\s+install\b[^\n]*--registry(?:\s|=))",
+                "Approval needed: installing packages from a local path, git+ URL, custom index, or npm lockfile/registry can run untrusted install hooks.",
+            ),
+            (
+                "[built-in] Command helper option override",
+                r"(?i)(?:\bcredential_process\b|\bProxyCommand\b|\bKUBECONFIG\s*=|\bkubectl\b[^\n]*--kubeconfig\b|\bgit\s+config\b[^\n]*\balias\.)",
+                "Approval needed: setting command helpers (ProxyCommand, credential_process, kubeconfig, or git alias) executes arbitrary commands.",
+            ),
+        ];
+        for (name, pattern, message) in rules {
+            sqlx::query(
+                "INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+                 SELECT $1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, true, 60, 'deny'
+                 WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)",
+            )
+            .bind(name)
+            .bind(pattern)
+            .bind(message)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DbError::Other(format!("rule {name:?}: {e}")))?;
+        }
+        self.set_setting("intercept_default_rules_v7", "done").await
     }
 
     async fn seed_target_gate_exemptions(&self) -> Result<()> {

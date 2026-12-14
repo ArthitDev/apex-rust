@@ -79,6 +79,11 @@ async fn build_backend() -> Result<Arc<dyn Backend>> {
                 task_net_prefix: env_or(ENV_TASK_NET_PREFIX, DEFAULT_TASK_NET_PREFIX),
                 egress_net: env_or(ENV_EGRESS_NET, DEFAULT_EGRESS_NET),
                 task_dns: parse_dns_list(&env::var("APEX_TASK_DNS").unwrap_or_default()),
+                worker_memory_mib: env::var("APEX_WORKER_MEMORY_MIB")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .filter(|&m| m > 0)
+                    .unwrap_or(2048),
             }))
         }
         BACKEND_KUBERNETES => {

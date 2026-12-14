@@ -2,7 +2,16 @@
 
 import * as React from "react";
 
-import { AlertTriangleIcon, Loader2Icon, PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon, ZapIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  Loader2Icon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  ZapIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -108,6 +117,15 @@ export function ProxyPoolPanel() {
     runRowAction(entry, async () => {
       await api.activateProxyPoolEntry(entry.id);
       return t('Proxy "{label}" is now active', { label: entry.label });
+    });
+
+  const handleCheck = (entry: ProxyPoolEntry) =>
+    runRowAction(entry, async () => {
+      const res = await api.checkProxyPoolEntry(entry.id);
+      if (!res.ok) {
+        throw new Error(res.error || t("Proxy check failed"));
+      }
+      return t('Proxy "{label}" is reachable', { label: entry.label });
     });
 
   const handleSave = async () => {
@@ -280,6 +298,16 @@ export function ProxyPoolPanel() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={rowBusy}
+                        title={t("Check connection")}
+                        aria-label={t("Check connection")}
+                        onClick={() => void handleCheck(entry)}
+                      >
+                        <ShieldCheckIcon className="size-3.5" />
+                      </Button>
                       <Button
                         variant="ghost"
                         size="icon-xs"

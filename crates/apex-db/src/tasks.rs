@@ -70,6 +70,7 @@ pub struct Task {
     pub plan_quiet_mode: bool,
     pub target_gate: bool,
     pub coverage_enabled: bool,
+    pub turbo: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -139,6 +140,7 @@ pub struct TaskCreateOptions {
     pub intercept_rules: Vec<TaskInterceptRuleInput>,
     pub llm_rotate: Option<bool>,
     pub target_gate: Option<bool>,
+    pub turbo: Option<bool>,
     pub company_scope_by_agent: bool,
     pub company_scope_caller_id: i64,
 }
@@ -149,13 +151,14 @@ pub struct TaskPatch {
     pub pinned: Option<bool>,
     pub plan_quiet_mode: Option<bool>,
     pub target_gate: Option<bool>,
+    pub turbo: Option<bool>,
     pub changed_by: String,
     pub client_ip: String,
 }
 
 pub(crate) const TASK_COLS: &str = "id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate";
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(turbo,false)";
 
 pub(crate) fn scan_task(row: &sqlx::postgres::PgRow) -> Result<Task> {
     let pinned_at: Option<DateTime<Utc>> = row.try_get(15)?;
@@ -187,6 +190,7 @@ pub(crate) fn scan_task(row: &sqlx::postgres::PgRow) -> Result<Task> {
         first_run_at: row.try_get(23)?,
         deadline_at: row.try_get(24)?,
         target_gate: row.try_get(25)?,
+        turbo: row.try_get(26)?,
         ..Default::default()
     })
 }
@@ -381,7 +385,8 @@ async fn update_task_exec(
 	END,
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
-	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END
+	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
+	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END
 WHERE id=$1 AND deleted_at IS NULL
 RETURNING {}",
         TASK_COLS
@@ -395,6 +400,8 @@ RETURNING {}",
         .bind(patch.plan_quiet_mode)
         .bind(patch.target_gate.is_some())
         .bind(patch.target_gate)
+        .bind(patch.turbo.is_some())
+        .bind(patch.turbo)
         .fetch_optional(exec)
         .await?;
     row.as_ref().map(scan_task).transpose()
@@ -491,10 +498,11 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')",
             Some(tg) => (tg, !tg),
             None => (has_scope, false),
         };
+        let turbo = opts.turbo.unwrap_or(false);
 
         let row = sqlx::query(
-            "INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13)
+            "INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, turbo)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 RETURNING id, status, paused, created_at",
         )
         .bind(&opts.name)
@@ -510,6 +518,7 @@ RETURNING id, status, paused, created_at",
         .bind(rotate)
         .bind(target_gate)
         .bind(target_gate_opt_out)
+        .bind(turbo)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -535,6 +544,7 @@ RETURNING id, status, paused, created_at",
             coverage_enabled,
             llm_rotate: rotate,
             target_gate,
+            turbo,
             llm_failover_state: if opts.llm_profile_ids.is_empty() {
                 "default".to_string()
             } else {
@@ -635,6 +645,21 @@ VALUES ($1, 'system', 'target_gate_changed', $2, $3)",
         let mut t = scan_task(&row)?;
         self.hydrate_task_context(&mut t).await?;
         Ok(Some(t))
+    }
+
+    pub async fn is_task_turbo(&self, id: i64) -> bool {
+        if id <= 0 {
+            return false;
+        }
+        sqlx::query_scalar::<_, bool>(
+            "SELECT COALESCE(turbo, false) FROM tasks WHERE id=$1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
     }
 
     pub async fn set_paused(&self, id: i64, paused: bool) -> Result<()> {

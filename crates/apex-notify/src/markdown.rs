@@ -2,7 +2,9 @@ use std::fmt::Write as _;
 
 use crate::event::{Item, Limits, Message};
 use crate::render::{asset_line, byte_size, one_line, pack_item_count, truncate_bytes};
-use crate::{severity_label, status_label};
+use crate::{
+    format_bracketed_severity, format_with_severity_escaped, severity_label, status_label,
+};
 
 pub const DEFAULT_MAX_ASSETS_SHOWN: isize = 3;
 pub const DEFAULT_MAX_SUMMARY_RUNES: isize = 120;
@@ -43,11 +45,7 @@ pub fn markdown_title(m: &Message) -> String {
         return "Vulnerability notification".to_string();
     }
     let it = &m.items[0];
-    format!(
-        "[{}] {}",
-        severity_label(&it.severity),
-        one_line(it.title(), 0)
-    )
+    format_bracketed_severity(&it.severity, &one_line(it.title(), 0))
 }
 
 pub fn markdown_body(m: &Message, max_bytes: isize) -> (String, usize) {
@@ -110,7 +108,7 @@ pub fn markdown_batch_intro(m: &Message, items: &[Item], total: usize) -> String
         );
     }
     let mut parts = Vec::new();
-    for sev in ["critical", "high", "medium", "low"] {
+    for sev in ["critical", "high", "medium", "low", "info"] {
         let n = items.iter().filter(|it| it.severity == sev).count();
         if n > 0 {
             parts.push(format!("{} {}", severity_label(sev), n));
@@ -125,12 +123,13 @@ pub fn markdown_batch_intro(m: &Message, items: &[Item], total: usize) -> String
 }
 
 pub fn write_item(b: &mut String, it: &Item, prefix: &str, single: bool, lim: Limits) {
-    let mut line = format!(
-        "{}**{} · {}**",
-        prefix,
-        severity_label(&it.severity),
-        markdown_text(it.title(), 0)
+    let head = format_with_severity_escaped(
+        &it.severity,
+        " · ",
+        &markdown_text(it.title(), 0),
+        |s| markdown_text(s, 0),
     );
+    let mut line = format!("{}**{}**", prefix, head);
     if !single {
         let mut extras = Vec::new();
         let a = asset_line(&it.assets, lim.assets_shown);

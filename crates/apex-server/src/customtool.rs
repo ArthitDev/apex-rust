@@ -420,11 +420,21 @@ pub fn check_sandbox_redirect(
 
 pub fn proxy_url_string(s: &str) -> String {
     let trimmed = s.trim();
-    if trimmed.is_empty() || trimmed.contains("://") {
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
     } else {
         format!("http://{trimmed}")
+    };
+    if let Ok(mut u) = Url::parse(&with_scheme)
+        && matches!(u.host_str(), Some("0.0.0.0") | Some("[::]") | Some("::"))
+    {
+        let _ = u.set_host(Some("127.0.0.1"));
+        return u.to_string();
     }
+    with_scheme
 }
 
 pub fn proxy_without_credentials(raw: &str) -> String {
@@ -456,12 +466,9 @@ pub fn choose_http_tool_proxy(srv: &Server, spec: &HttpExec) -> HttpToolProxy {
         if srv.mgr.traffic().is_some() {
             let addr = proxy_url_string(&srv.mgr.proxy_addr);
             if !addr.is_empty() {
-                let ca_path = srv.data_dir.join("ca-cert.pem");
-                let ca_file = if ca_path.exists() {
-                    ca_path.to_string_lossy().into_owned()
-                } else {
-                    String::new()
-                };
+                let ca_file = crate::agent_builtin_tools::resolve_mitm_ca_cert_path(&srv.data_dir)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 return HttpToolProxy {
                     url: addr,
                     ca_file,

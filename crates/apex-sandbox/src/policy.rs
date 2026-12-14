@@ -141,11 +141,13 @@ pub struct EgressPolicy {
     pub task_id: String,
     pub domains: Vec<String>,
     pub cidrs: Vec<IpNet>,
+    pub blocked_domains: Vec<String>,
     pub resolver: Option<ResolverFn>,
     pub dialer: Option<DialerFn>,
     pub logger: Option<Arc<EgressLogger>>,
     pub never: Vec<IpNet>,
     domain_set: HashSet<String>,
+    blocked_domain_set: HashSet<String>,
     pub reload: Option<ReloadFn>,
 }
 
@@ -252,13 +254,79 @@ impl EgressPolicy {
             task_id: task_id.into(),
             domains: norm_domains,
             cidrs: parsed_cidrs,
+            blocked_domains: Vec::new(),
             resolver: None,
             dialer: None,
             logger,
             never: Vec::new(),
             domain_set,
+            blocked_domain_set: HashSet::new(),
             reload: None,
         })
+    }
+
+    /// Merges operator-blocked domains and CIDRs into this policy so block rules
+    /// always take precedence over approved task scope.
+    pub fn with_blocked(&mut self, domains: &[String], cidrs: &[String]) -> Result<(), String> {
+        for d in domains {
+            let mut s = d.trim().to_ascii_lowercase();
+            s = s.strip_prefix("*.").unwrap_or(&s).to_string();
+            s = s.strip_prefix('.').unwrap_or(&s).to_string();
+            s = s.strip_suffix('.').unwrap_or(&s).to_string();
+            if !s.is_empty() && self.blocked_domain_set.insert(s.clone()) {
+                self.blocked_domains.push(s);
+            }
+        }
+        for raw in cidrs {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            if raw.contains('/') {
+                let pfx: IpNet = raw
+                    .parse()
+                    .map_err(|e| format!("invalid block CIDR {raw:?}: {e}"))?;
+                self.never.push(pfx.trunc());
+            } else {
+                let addr: IpAddr = raw
+                    .parse()
+                    .map_err(|e| format!("invalid block IP {raw:?}: {e}"))?;
+                let addr = unmap_ip(addr);
+                let len = match addr {
+                    IpAddr::V4(_) => 32,
+                    IpAddr::V6(_) => 128,
+                };
+                self.never.push(IpNet::new(addr, len).unwrap());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn domain_blocked(&self, host: &str) -> bool {
+        let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if h.is_empty() {
+            return false;
+        }
+        let mut rem = h.as_str();
+        loop {
+            if self.blocked_domain_set.contains(rem) {
+                return true;
+            }
+            match rem.find('.') {
+                Some(dot) if dot + 1 < rem.len() => rem = &rem[dot + 1..],
+                _ => break,
+            }
+        }
+        for suffix in &self.blocked_domains {
+            if h == *suffix
+                || (h.len() > suffix.len()
+                    && h.as_bytes()[h.len() - suffix.len() - 1] == b'.'
+                    && h.ends_with(suffix.as_str()))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn host_in_scope(&self, host: &str) -> bool {
@@ -269,6 +337,9 @@ impl EgressPolicy {
     }
 
     pub fn domain_allowed(&self, host: &str) -> bool {
+        if self.domain_blocked(host) {
+            return false;
+        }
         let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
         if h.is_empty() {
             return false;
@@ -312,6 +383,11 @@ impl EgressPolicy {
         let mut merged_never = fresh.never.clone();
         merged_never.extend_from_slice(&self.never);
         cur.never = merged_never;
+        for bd in &self.blocked_domains {
+            if cur.blocked_domain_set.insert(bd.clone()) {
+                cur.blocked_domains.push(bd.clone());
+            }
+        }
         if self.resolver.is_some() {
             cur.resolver = self.resolver.clone();
         }
@@ -377,6 +453,11 @@ impl EgressPolicy {
             return Ok(addr);
         }
 
+        if self.domain_blocked(h) {
+            return Err(format!(
+                "egress denied: domain {h:?} is blocked by an operator rule"
+            ));
+        }
         if !self.domain_allowed(h) {
             return Err(format!(
                 "egress denied: domain {h:?} is not in task scope{EGRESS_SCOPE_HINT}"
@@ -544,5 +625,35 @@ pub fn ipv4_from_slice(b: &[u8]) -> Option<IpAddr> {
         Some(IpAddr::V6(Ipv6Addr::from(arr)))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::EgressPolicy;
+    use std::net::IpAddr;
+
+    #[test]
+    fn block_rules_override_allowed_domains_and_cidrs() {
+        let mut p = EgressPolicy::new(
+            "1",
+            &["example.com".to_string()],
+            &["198.51.100.0/24".to_string()],
+            None,
+        )
+        .unwrap();
+        assert!(p.domain_allowed("api.example.com"));
+        assert!(p.ip_in_scope_cidr("198.51.100.10".parse::<IpAddr>().unwrap()));
+
+        p.with_blocked(
+            &["admin.example.com".to_string()],
+            &["198.51.100.10/32".to_string()],
+        )
+        .unwrap();
+        assert!(!p.domain_allowed("admin.example.com"));
+        assert!(!p.domain_allowed("sub.admin.example.com"));
+        assert!(p.domain_allowed("api.example.com"));
+        assert!(!p.ip_in_scope_cidr("198.51.100.10".parse::<IpAddr>().unwrap()));
+        assert!(p.ip_in_scope_cidr("198.51.100.11".parse::<IpAddr>().unwrap()));
     }
 }

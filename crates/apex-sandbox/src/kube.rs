@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::docker::{scope_fingerprint, sha256_hex, url_escape};
+use crate::docker::{scope_fingerprint_full, sha256_hex, url_escape};
 use crate::kube_client::{
     KUBE_PROXY_NAME, KUBE_WORKER_NAME, KubeClient, KubeObjectMeta, KubePod, KubeReqErr,
 };
@@ -678,6 +678,8 @@ impl KubernetesBackend {
         kt: &KubeTask,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
     ) -> Value {
         let (_, ctr_sec) = self.pod_security();
         let mut spec = self.base_pod_spec();
@@ -690,6 +692,8 @@ impl KubernetesBackend {
                 {"name": "APEX_TASK_ID", "value": kt.task_id},
                 {"name": "APEX_SCOPE_DOMAINS", "value": scope_domains.join(",")},
                 {"name": "APEX_SCOPE_CIDRS", "value": scope_cidrs.join(",")},
+                {"name": "APEX_BLOCK_DOMAINS", "value": block_domains.join(",")},
+                {"name": "APEX_BLOCK_CIDRS", "value": block_cidrs.join(",")},
                 {"name": "APEX_PROXY_PORT", "value": DEFAULT_PROXY_PORT.to_string()},
                 {"name": "APEX_SOCKS_PORT", "value": DEFAULT_SOCKS_PORT.to_string()},
                 {"name": "APEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
@@ -1141,10 +1145,19 @@ impl KubernetesBackend {
         task_id: &str,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
     ) -> Result<KubeTask, SandboxError> {
         let (guard, deleted) = self.lock_task(task_id).await;
         let res = self
-            .ensure_task_locked(task_id, deleted, scope_domains, scope_cidrs)
+            .ensure_task_locked(
+                task_id,
+                deleted,
+                scope_domains,
+                scope_cidrs,
+                block_domains,
+                block_cidrs,
+            )
             .await;
         self.unlock_task(task_id, guard);
         res
@@ -1156,6 +1169,8 @@ impl KubernetesBackend {
         deleted: bool,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
     ) -> Result<KubeTask, SandboxError> {
         if deleted {
             return Err(SandboxError::NotFound(format!("task {task_id} was deleted")));
@@ -1166,7 +1181,10 @@ impl KubernetesBackend {
             hash: kube_task_hash(task_id),
             ..Default::default()
         });
-        let sh = sha256_hex(scope_fingerprint(scope_domains, scope_cidrs).as_bytes());
+        let sh = sha256_hex(
+            scope_fingerprint_full(scope_domains, scope_cidrs, block_domains, block_cidrs)
+                .as_bytes(),
+        );
         let proxy_ok = self.pod_alive(&kt.proxy_pod, &kt.proxy_uid).await?;
         let worker_ok = self.pod_alive(&kt.worker_pod, &kt.worker_uid).await?;
 
@@ -1183,6 +1201,8 @@ impl KubernetesBackend {
                 keep && worker_ok,
                 scope_domains,
                 scope_cidrs,
+                block_domains,
+                block_cidrs,
             )
             .await
         {
@@ -1199,6 +1219,7 @@ impl KubernetesBackend {
         Ok(kt)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn setup_task(
         &self,
         kt: &mut KubeTask,
@@ -1207,6 +1228,8 @@ impl KubernetesBackend {
         keep_worker: bool,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
     ) -> Result<(), SandboxError> {
         self.prepare_dirs(&kt.task_id);
         let w_name = format!("apex-w-{}", kt.hash);
@@ -1296,7 +1319,14 @@ impl KubernetesBackend {
                 .client
                 .create_obj(
                     "pods",
-                    &self.proxy_pod_obj(&n, kt, scope_domains, scope_cidrs),
+                    &self.proxy_pod_obj(
+                        &n,
+                        kt,
+                        scope_domains,
+                        scope_cidrs,
+                        block_domains,
+                        block_cidrs,
+                    ),
                 )
                 .await
                 .map_err(|e| {
@@ -1639,7 +1669,13 @@ impl Backend for KubernetesBackend {
         req.scope_cidrs = self.scope_for_cluster(&req.scope_cidrs);
         let start = Instant::now();
         let kt = self
-            .ensure_task(task_id, &req.scope_domains, &req.scope_cidrs)
+            .ensure_task(
+                task_id,
+                &req.scope_domains,
+                &req.scope_cidrs,
+                &req.block_domains,
+                &req.block_cidrs,
+            )
             .await?;
         let timeout = Duration::from_millis(req.timeout_ms as u64);
         let exec_start = Instant::now();

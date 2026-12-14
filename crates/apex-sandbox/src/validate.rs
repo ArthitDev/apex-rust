@@ -228,18 +228,28 @@ pub fn validate_exec_request(req: &mut ExecRequest) -> Result<(), SandboxError> 
         }
         req.workdir = clean;
     }
-    if req.scope_domains.len() > MAX_SCOPE_ENTRIES || req.scope_cidrs.len() > MAX_SCOPE_ENTRIES {
+    if req.scope_domains.len() > MAX_SCOPE_ENTRIES
+        || req.scope_cidrs.len() > MAX_SCOPE_ENTRIES
+        || req.block_domains.len() > MAX_SCOPE_ENTRIES
+        || req.block_cidrs.len() > MAX_SCOPE_ENTRIES
+    {
         return Err(SandboxError::BadRequest(format!(
             "more than {MAX_SCOPE_ENTRIES} scope entries"
         )));
     }
     let (kept_domains, d1) = filter_scope(&req.scope_domains, canon_scope_domain);
     let (kept_cidrs, d2) = filter_scope(&req.scope_cidrs, canon_scope_cidr);
+    let (kept_block_domains, _) = filter_scope(&req.block_domains, canon_scope_domain);
+    let (kept_block_cidrs, _) = filter_scope(&req.block_cidrs, canon_scope_cidr);
     req.scope_domains = kept_domains;
     req.scope_cidrs = kept_cidrs;
+    req.block_domains = kept_block_domains;
+    req.block_cidrs = kept_block_cidrs;
     req.dropped_scope = [d1, d2].concat();
     if joined_len(&req.scope_domains) > MAX_SCOPE_BYTES
         || joined_len(&req.scope_cidrs) > MAX_SCOPE_BYTES
+        || joined_len(&req.block_domains) > MAX_SCOPE_BYTES
+        || joined_len(&req.block_cidrs) > MAX_SCOPE_BYTES
     {
         return Err(SandboxError::BadRequest(format!(
             "scope lists longer than {MAX_SCOPE_BYTES} bytes"

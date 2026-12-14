@@ -297,6 +297,24 @@ pub async fn put_settings(
     State(srv): State<Arc<Server>>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    if let Some(days_val) = body.get("traffic_retention_days") {
+        let Some(days) = days_val.as_i64() else {
+            return Err(ApiError::bad_request(
+                "traffic_retention_days must be an integer between 0 and 3650",
+            ));
+        };
+        if !(0..=3650).contains(&days) {
+            return Err(ApiError::bad_request(
+                "traffic_retention_days must be between 0 and 3650",
+            ));
+        }
+        if days > 0
+            && let Some(tr) = srv.mgr.traffic()
+        {
+            let cutoff = chrono::Utc::now().timestamp() - days * 86_400;
+            let _ = tr.prune_older_than(cutoff);
+        }
+    }
     srv.db()
         .set_setting("app.settings", &body.to_string())
         .await?;

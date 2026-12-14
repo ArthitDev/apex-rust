@@ -9,7 +9,7 @@ use crate::event::{Item, Limits, Message};
 use crate::http::{do_json, parse_url, validate_http_url};
 use crate::markdown::markdown_title;
 use crate::render::{asset_line, one_line, pack_item_count, rune_size, truncate_html};
-use crate::{severity_label, status_label, KIND_SLACK};
+use crate::{format_with_severity, status_label, KIND_SLACK};
 
 pub const SLACK_TEXT_LIMIT: isize = 3900;
 pub const SLACK_RESERVED_RUNES: isize = 160;
@@ -203,11 +203,12 @@ pub fn slack_batch_line(it: &Item, idx: usize, lim: Limits) -> String {
 }
 
 fn slack_batch_line_raw(it: &Item, idx: usize, lim: Limits) -> String {
+    let head = format_with_severity(&it.severity, " · ", it.title());
     let a = asset_line(&it.assets, lim.assets_shown);
     if !a.is_empty() {
-        format!("{}. {} · {} — {}", idx, severity_label(&it.severity), it.title(), a)
+        format!("{}. {} — {}", idx, head, a)
     } else {
-        format!("{}. {} · {}", idx, severity_label(&it.severity), it.title())
+        format!("{}. {}", idx, head)
     }
 }
 

@@ -693,19 +693,188 @@ impl ApexTraffic {
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
         for (id, rowid) in &ids {
-            if self.fts {
-                let _ = tx.execute("DELETE FROM ex_fts WHERE rowid=?", [rowid]);
-                let _ = tx.execute("DELETE FROM ex_fts_pending WHERE rowid=?", [rowid]);
-            }
-            tx.execute("DELETE FROM exchange_bodies WHERE id=?", [id])?;
-            tx.execute("DELETE FROM exchange_rewrites WHERE exchange_id=?", [id])?;
-            tx.execute("DELETE FROM stream_messages WHERE exchange_id=?", [id])?;
-            tx.execute("DELETE FROM blob_refs WHERE exchange_id=?", [id])?;
-            tx.execute("DELETE FROM exchanges WHERE id=?", [id])?;
+            self.delete_exchange_rows(&tx, id, *rowid)?;
         }
         tx.commit()?;
         Ok(ids.len())
     }
+
+    fn delete_exchange_rows(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        rowid: i64,
+    ) -> anyhow::Result<()> {
+        if self.fts {
+            let _ = tx.execute("DELETE FROM ex_fts WHERE rowid=?", [rowid]);
+            let _ = tx.execute("DELETE FROM ex_fts_pending WHERE rowid=?", [rowid]);
+        }
+        tx.execute("DELETE FROM exchange_bodies WHERE id=?", [id])?;
+        tx.execute("DELETE FROM exchange_rewrites WHERE exchange_id=?", [id])?;
+        tx.execute("DELETE FROM stream_messages WHERE exchange_id=?", [id])?;
+        tx.execute("DELETE FROM blob_refs WHERE exchange_id=?", [id])?;
+        tx.execute("DELETE FROM exchanges WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    /// Prunes recorded exchanges older than `cutoff_unix_secs` (inclusive cleanup of bodies, FTS, and streams).
+    pub fn prune_older_than(&self, cutoff_unix_secs: i64) -> anyhow::Result<usize> {
+        let _w = self.wmu.lock();
+        let mut conn = self.db.lock();
+        let tx = conn.transaction()?;
+        let mut stmt = tx.prepare("SELECT id, rowid FROM exchanges WHERE ts < ?")?;
+        let ids: Vec<(String, i64)> = stmt
+            .query_map([cutoff_unix_secs], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (id, rowid) in &ids {
+            self.delete_exchange_rows(&tx, id, *rowid)?;
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Read-only API endpoint and status summary grouped by `(method, url_template)` for `host`.
+    pub fn traffic_surface(
+        &self,
+        host: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<TrafficSurfaceEndpoint>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT method, url_template, COUNT(*) AS hits, MAX(ts) AS last_ts
+             FROM exchanges
+             WHERE lower(host)=lower(?)
+             GROUP BY method, url_template
+             ORDER BY hits DESC, last_ts DESC
+             LIMIT ?",
+        )?;
+        let rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map(params![host.trim(), lim], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(rows.len());
+        let mut st_stmt = conn.prepare(
+            "SELECT DISTINCT status FROM exchanges WHERE lower(host)=lower(?) AND method=? AND url_template=? ORDER BY status",
+        )?;
+        let mut id_stmt = conn.prepare(
+            "SELECT id FROM exchanges WHERE lower(host)=lower(?) AND method=? AND url_template=? ORDER BY ts DESC LIMIT 3",
+        )?;
+        for (method, url_template, count, last_ts) in rows {
+            let statuses: Vec<i32> = st_stmt
+                .query_map(params![host.trim(), &method, &url_template], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let sample_ids: Vec<String> = id_stmt
+                .query_map(params![host.trim(), &method, &url_template], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(TrafficSurfaceEndpoint {
+                host: host.trim().to_ascii_lowercase(),
+                method,
+                url_template,
+                count,
+                statuses,
+                sample_ids,
+                last_ts,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Compares two captured exchanges (`baseline_id` vs `candidate_id`) across status,
+    /// headers, JSON keys, and body previews to spot broken object/function authorization diffs.
+    pub fn diff_identity(
+        &self,
+        baseline_id: &str,
+        candidate_id: &str,
+    ) -> anyhow::Result<IdentityDiff> {
+        let base = self
+            .detail(baseline_id)?
+            .ok_or_else(|| anyhow::anyhow!("baseline exchange {baseline_id:?} not found"))?;
+        let cand = self
+            .detail(candidate_id)?
+            .ok_or_else(|| anyhow::anyhow!("candidate exchange {candidate_id:?} not found"))?;
+
+        let status_changed = base.summary.status != cand.summary.status;
+        let len_delta = cand.summary.resp_len - base.summary.resp_len;
+        let base_body = String::from_utf8_lossy(&base.resp_body);
+        let cand_body = String::from_utf8_lossy(&cand.resp_body);
+
+        let (base_json_keys, cand_json_keys) = (
+            json_top_keys(base_body.as_ref()),
+            json_top_keys(cand_body.as_ref()),
+        );
+        let added_keys: Vec<String> = cand_json_keys
+            .iter()
+            .filter(|k| !base_json_keys.contains(*k))
+            .cloned()
+            .collect();
+        let removed_keys: Vec<String> = base_json_keys
+            .iter()
+            .filter(|k| !cand_json_keys.contains(*k))
+            .cloned()
+            .collect();
+
+        Ok(IdentityDiff {
+            baseline_id: base.summary.id,
+            candidate_id: cand.summary.id,
+            baseline_status: base.summary.status,
+            candidate_status: cand.summary.status,
+            status_changed,
+            baseline_content_type: base.summary.content_type,
+            candidate_content_type: cand.summary.content_type,
+            baseline_resp_len: base.summary.resp_len,
+            candidate_resp_len: cand.summary.resp_len,
+            resp_len_delta: len_delta,
+            body_identical: base.resp_body == cand.resp_body,
+            added_json_keys: added_keys,
+            removed_json_keys: removed_keys,
+            baseline_preview: base_body.chars().take(1024).collect(),
+            candidate_preview: cand_body.chars().take(1024).collect(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrafficSurfaceEndpoint {
+    pub host: String,
+    pub method: String,
+    pub url_template: String,
+    pub count: i64,
+    pub statuses: Vec<i32>,
+    pub sample_ids: Vec<String>,
+    pub last_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdentityDiff {
+    pub baseline_id: String,
+    pub candidate_id: String,
+    pub baseline_status: i32,
+    pub candidate_status: i32,
+    pub status_changed: bool,
+    pub baseline_content_type: String,
+    pub candidate_content_type: String,
+    pub baseline_resp_len: i64,
+    pub candidate_resp_len: i64,
+    pub resp_len_delta: i64,
+    pub body_identical: bool,
+    pub added_json_keys: Vec<String>,
+    pub removed_json_keys: Vec<String>,
+    pub baseline_preview: String,
+    pub candidate_preview: String,
+}
+
+fn json_top_keys(body: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = map.keys().cloned().collect();
+    keys.sort();
+    keys
 }
 
 impl Drop for ApexTraffic {
@@ -783,5 +952,58 @@ pub fn template_path(path: &str) -> String {
         "/".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod store_v72_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn surface_diff_identity_and_retention_prune_work() {
+        let tmp = std::env::temp_dir().join(format!(
+            "apex-traffic-v72-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tr = ApexTraffic::open(&tmp, "127.0.0.1:0").unwrap();
+        {
+            let conn = tr.db.lock();
+            conn.execute(
+                "INSERT INTO exchanges(id, ts, host, method, url_template, url, status, content_type, req_len, resp_len, path)
+                 VALUES ('ex1', 1000, 'api.example.com', 'GET', '/users/{id}', 'https://api.example.com/users/1', 200, 'application/json', 50, 29, '/users/1'),
+                        ('ex2', 5000, 'api.example.com', 'GET', '/users/{id}', 'https://api.example.com/users/1', 403, 'application/json', 40, 22, '/users/1')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO exchange_bodies(id, req_head, req_body, resp_head, resp_body)
+                 VALUES ('ex1', 'GET /users/1', X'', 'HTTP/1.1 200 OK', ?1),
+                        ('ex2', 'GET /users/1', X'', 'HTTP/1.1 403 Forbidden', ?2)",
+                params![br#"{"id":1,"role":"admin"}"#.to_vec(), br#"{"error":"forbidden"}"#.to_vec()],
+            ).unwrap();
+        }
+
+        let surface = tr.traffic_surface("api.example.com", 50).unwrap();
+        assert_eq!(surface.len(), 1);
+        assert_eq!(surface[0].count, 2);
+        assert_eq!(surface[0].statuses, vec![200, 403]);
+
+        let diff = tr.diff_identity("ex1", "ex2").unwrap();
+        assert!(diff.status_changed);
+        assert_eq!(diff.baseline_status, 200);
+        assert_eq!(diff.candidate_status, 403);
+        assert_eq!(diff.added_json_keys, vec!["error"]);
+        assert_eq!(diff.removed_json_keys, vec!["id", "role"]);
+
+        let pruned = tr.prune_older_than(2000).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(tr.detail("ex1").unwrap().is_none());
+        assert!(tr.detail("ex2").unwrap().is_some());
+
+        tr.close();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

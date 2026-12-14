@@ -752,6 +752,50 @@ pub async fn export_traffic_har(
     crate::traffic_har::export_traffic_har(State(srv), Query(q)).await
 }
 
+#[derive(Deserialize, Default)]
+pub struct TrafficSurfaceQuery {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+pub async fn get_traffic_surface(
+    State(srv): State<Arc<Server>>,
+    Query(q): Query<TrafficSurfaceQuery>,
+) -> ApiResult<Json<Value>> {
+    let host = q.host.trim();
+    if host.is_empty() {
+        return Err(ApiError::bad_request("host is required"));
+    }
+    let Some(tr) = srv.mgr.traffic() else {
+        return ok_json(json!({ "host": host, "endpoints": [] }));
+    };
+    let endpoints = tr
+        .traffic_surface(host, q.limit.unwrap_or(100))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    ok_json(json!({ "host": host, "endpoints": endpoints }))
+}
+
+#[derive(Deserialize)]
+pub struct DiffIdentityReq {
+    pub baseline_id: String,
+    pub candidate_id: String,
+}
+
+pub async fn diff_traffic_identity(
+    State(srv): State<Arc<Server>>,
+    Json(req): Json<DiffIdentityReq>,
+) -> ApiResult<Json<Value>> {
+    let Some(tr) = srv.mgr.traffic() else {
+        return Err(ApiError::not_found("traffic store disabled"));
+    };
+    let diff = tr
+        .diff_identity(req.baseline_id.trim(), req.candidate_id.trim())
+        .map_err(|e| ApiError::not_found(e.to_string()))?;
+    ok_json(diff)
+}
+
 pub async fn proxy_pool_list(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
     let entries = srv.db().list_proxy_pool().await?;
     ok_json(entries)

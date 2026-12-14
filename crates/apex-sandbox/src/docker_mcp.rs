@@ -221,8 +221,15 @@ impl MCPRunner for DockerBackend {
                     .clone()
             };
             let epoch = tc_arc.lock().await.mcp_epoch;
-            self.ensure_task_state(&tc_arc, &req.scope_domains, &req.scope_cidrs, Some(epoch))
-                .await?;
+            self.ensure_task_state(
+                &tc_arc,
+                &req.scope_domains,
+                &req.scope_cidrs,
+                &[],
+                &[],
+                Some(epoch),
+            )
+            .await?;
 
             let m = {
                 let mut tc = tc_arc.lock().await;

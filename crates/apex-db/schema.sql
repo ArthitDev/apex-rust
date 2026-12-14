@@ -561,6 +561,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300,
     plan_quiet_mode BOOLEAN NOT NULL DEFAULT true,
     coverage_enabled BOOLEAN NOT NULL DEFAULT true,
+    turbo          BOOLEAN NOT NULL DEFAULT false,
     pinned_at      TIMESTAMPTZ,
     first_run_at   TIMESTAMPTZ,
     deadline_at    TIMESTAMPTZ,
@@ -1679,3 +1680,37 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     UNIQUE (task_id, surface, risk_area, actor)
 );
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+
+-- Task-level Turbo mode & opt-in Dreamer consolidation (mirrors migration 0032).
+CREATE TABLE IF NOT EXISTS task_dreamer_batches (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    input_hash TEXT NOT NULL CHECK (input_hash ~ '^[0-9a-f]{64}$'),
+    payload JSON NOT NULL CHECK (json_typeof(payload) = 'object'),
+    record_ids BIGINT[],
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, input_hash)
+);
+CREATE INDEX IF NOT EXISTS task_dreamer_batches_page ON task_dreamer_batches(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS task_dreamer_state (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    enabled BOOLEAN NOT NULL DEFAULT false,
+    revision BIGINT NOT NULL DEFAULT 1,
+    cursor_id BIGINT NOT NULL DEFAULT 0,
+    lease_token TEXT NOT NULL DEFAULT '',
+    lease_until TIMESTAMPTZ,
+    next_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    budget_day DATE NOT NULL DEFAULT CURRENT_DATE,
+    passes_today INTEGER NOT NULL DEFAULT 0,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    last_run_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS task_dreamer_activity (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    activity_id BIGINT NOT NULL,
+    PRIMARY KEY (task_id, activity_id)
+);

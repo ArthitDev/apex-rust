@@ -105,10 +105,14 @@ impl Notifier {
             }
             if ch.mode == NOTIFY_MODE_DIGEST {
                 let (tokens, claim_limit) = digest_tick_plan();
-                if self.take_tokens(ch.id, ch.rate_per_min, tokens, now) == 0 {
+                let taken = self.take_tokens(ch.id, ch.rate_per_min, tokens, now);
+                if taken == 0 {
                     continue;
                 }
-                self.step_digest(ch, claim_limit, &base_url, limits).await;
+                let used = self.step_digest(ch, claim_limit, &base_url, limits).await;
+                if used < taken {
+                    self.return_tokens(ch.id, ch.rate_per_min, taken - used);
+                }
             } else {
                 let allow = self.take_tokens(
                     ch.id,
@@ -119,7 +123,10 @@ impl Notifier {
                 if allow == 0 {
                     continue;
                 }
-                self.step_realtime(ch, allow as i64, &base_url, limits).await;
+                let sent = self.step_realtime(ch, allow as i64, &base_url, limits).await;
+                if sent < allow {
+                    self.return_tokens(ch.id, ch.rate_per_min, allow - sent);
+                }
             }
         }
     }
@@ -130,17 +137,17 @@ impl Notifier {
         allow: i64,
         base_url: &str,
         limits: Option<Limits>,
-    ) {
+    ) -> usize {
         let deliveries = match self
             .db
             .claim_realtime_deliveries(ch.id, allow, NOTIFY_LEASE)
             .await
         {
             Ok(d) if !d.is_empty() => d,
-            Ok(_) => return,
+            Ok(_) => return 0,
             Err(err) => {
                 warn!(channel_id = ch.id, err = %err, "[notify] claim realtime failed");
-                return;
+                return 0;
             }
         };
 
@@ -150,7 +157,7 @@ impl Notifier {
                 .db
                 .fail_deliveries(&ids, "channel configuration is not a JSON object")
                 .await;
-            return;
+            return 0;
         };
         if apex_notify::get_channel(&ch.kind).is_none() {
             let ids = delivery_ids(&deliveries);
@@ -158,19 +165,22 @@ impl Notifier {
                 .db
                 .fail_deliveries(&ids, &format!("channel type {:?} is not registered", ch.kind))
                 .await;
-            return;
+            return 0;
         }
 
+        let mut sent = 0usize;
         for dl in deliveries {
             match self.render_single(&dl, base_url, limits).await {
                 Ok(msg) => {
                     self.send_and_record(&ch.kind, cfg.clone(), msg, &[dl]).await;
+                    sent += 1;
                 }
                 Err(err) => {
                     let _ = self.db.fail_deliveries(&[dl.id], &err).await;
                 }
             }
         }
+        sent
     }
 
     async fn step_digest(
@@ -179,7 +189,7 @@ impl Notifier {
         claim_limit: i64,
         base_url: &str,
         limits: Option<Limits>,
-    ) {
+    ) -> usize {
         let digest_mins = self.digest_minutes().await;
         let due = self
             .db
@@ -187,7 +197,7 @@ impl Notifier {
             .await
             .unwrap_or(false);
         if !due {
-            return;
+            return 0;
         }
         let deliveries = match self
             .db
@@ -199,7 +209,7 @@ impl Notifier {
             .await
         {
             Ok(d) if !d.is_empty() => d,
-            _ => return,
+            _ => return 0,
         };
 
         let Some(cfg) = channel_config_map(ch) else {
@@ -208,7 +218,7 @@ impl Notifier {
                 .db
                 .fail_deliveries(&ids, "channel configuration is not a JSON object")
                 .await;
-            return;
+            return 0;
         };
 
         let mut items = Vec::with_capacity(deliveries.len());
@@ -220,7 +230,7 @@ impl Notifier {
         if items.is_empty() {
             let ids = delivery_ids(&deliveries);
             let _ = self.db.fail_deliveries(&ids, "empty digest payload").await;
-            return;
+            return 0;
         }
         let msg = Message {
             items,
@@ -230,6 +240,7 @@ impl Notifier {
             limits,
         };
         self.send_and_record(&ch.kind, cfg, msg, &deliveries).await;
+        1
     }
 
     async fn send_and_record(
@@ -335,6 +346,19 @@ impl Notifier {
             b.tokens -= granted as f64;
         }
         granted
+    }
+
+    /// Returns unused tokens back to the channel's bucket so quiet ticks or local
+    /// render failures do not drain its burst allowance.
+    pub fn return_tokens(&self, channel_id: i64, rate_per_min: i32, count: usize) {
+        if count == 0 || rate_per_min <= 0 {
+            return;
+        }
+        let capacity = (rate_per_min as f64).max(1.0);
+        let mut guard = self.buckets.lock();
+        if let Some(b) = guard.get_mut(&channel_id) {
+            b.tokens = (b.tokens + count as f64).min(capacity);
+        }
     }
 
     async fn render_single(
@@ -469,5 +493,22 @@ mod tests {
         assert_eq!(backoff_for_attempt(1), Duration::from_secs(1));
         assert_eq!(backoff_for_attempt(2), Duration::from_secs(5));
         assert_eq!(backoff_for_attempt(3), Duration::from_secs(30));
+    }
+
+    // A Tokio runtime is required only because sqlx's lazy pool spawns its
+    // reaper on construction; the test itself never touches the database.
+    #[tokio::test]
+    async fn unused_tokens_return_preserves_burst() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_test")
+            .expect("lazy pool");
+        let db = Arc::new(apex_db::DB { pool });
+        let n = Notifier::new(db);
+        let now = Instant::now();
+        let taken = n.take_tokens(7, 2, 2, now);
+        assert_eq!(taken, 2);
+        n.return_tokens(7, 2, 2);
+        assert_eq!(n.take_tokens(7, 2, 2, now), 2);
     }
 }

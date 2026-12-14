@@ -116,6 +116,9 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/tasks/{id}/intents/{iid}/messages", post(tasks::send_worker_message), Perm::Authenticated, "POST /api/tasks/{id}/intents/{iid}/messages");
     api = reg!(api, "/api/tasks/{id}/intents/{iid}/rerun", post(tasks::rerun_intent), Perm::Authenticated, "POST /api/tasks/{id}/intents/{iid}/rerun");
     api = reg!(api, "/api/tasks/{id}/intents/rerun-blocked", post(tasks::rerun_blocked), Perm::Authenticated, "POST /api/tasks/{id}/intents/rerun-blocked");
+    api = reg!(api, "/api/tasks/{id}/dreamer", get(tasks::get_task_dreamer).put(tasks::put_task_dreamer), Perm::Authenticated, "ANY /api/tasks/{id}/dreamer");
+    api = reg!(api, "/api/tasks/{id}/dreamer/batches", get(tasks::list_task_dreamer_batches), Perm::Authenticated, "GET /api/tasks/{id}/dreamer/batches");
+    api = reg!(api, "/api/tasks/{id}/dreamer/run", post(tasks::run_task_dreamer), Perm::Authenticated, "POST /api/tasks/{id}/dreamer/run");
     api = reg!(api, "/api/active", post(tasks::set_active), Perm::Authenticated, "POST /api/active");
 
     // Workspace
@@ -198,12 +201,15 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/traffic/replay", post(traffic::replay_traffic), Perm::Authenticated, "POST /api/traffic/replay");
     api = reg!(api, "/api/traffic/import/har", post(traffic::import_traffic_har), Perm::Authenticated, "POST /api/traffic/import/har");
     api = reg!(api, "/api/traffic/export/har", get(traffic::export_traffic_har), Perm::Authenticated, "GET /api/traffic/export/har");
+    api = reg!(api, "/api/traffic/surface", get(traffic::get_traffic_surface), Perm::Authenticated, "GET /api/traffic/surface");
+    api = reg!(api, "/api/traffic/diff-identity", post(traffic::diff_traffic_identity), Perm::Authenticated, "POST /api/traffic/diff-identity");
     api = reg!(api, "/api/traffic/rewrite-rules", get(traffic_rewrite::rewrite_list_rules).post(traffic_rewrite::rewrite_create_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules");
     api = reg!(api, "/api/traffic/rewrite-rules/{id}", put(traffic_rewrite::rewrite_update_rule).delete(traffic_rewrite::rewrite_delete_rule), Perm::Authenticated, "ANY /api/traffic/rewrite-rules/{id}");
     api = reg!(api, "/api/traffic/rewrite-rules/{id}/toggle", post(traffic_rewrite::rewrite_toggle_rule), Perm::Authenticated, "POST /api/traffic/rewrite-rules/{id}/toggle");
-    api = reg!(api, "/api/proxy-pool", get(traffic::proxy_pool_list).post(traffic::proxy_pool_create), Perm::Authenticated, "ANY /api/proxy-pool");
-    api = reg!(api, "/api/proxy-pool/{id}", patch(traffic::proxy_pool_update).delete(traffic::proxy_pool_delete), Perm::Authenticated, "ANY /api/proxy-pool/{id}");
-    api = reg!(api, "/api/proxy-pool/{id}/activate", post(traffic::proxy_pool_activate), Perm::Authenticated, "POST /api/proxy-pool/{id}/activate");
+    api = reg!(api, "/api/proxy-pool", get(crate::proxy_pool::proxy_pool_list).post(crate::proxy_pool::proxy_pool_create), Perm::Authenticated, "ANY /api/proxy-pool");
+    api = reg!(api, "/api/proxy-pool/{id}", patch(crate::proxy_pool::proxy_pool_update).delete(crate::proxy_pool::proxy_pool_delete), Perm::Authenticated, "ANY /api/proxy-pool/{id}");
+    api = reg!(api, "/api/proxy-pool/{id}/activate", post(crate::proxy_pool::proxy_pool_activate), Perm::Authenticated, "POST /api/proxy-pool/{id}/activate");
+    api = reg!(api, "/api/proxy-pool/{id}/check", post(crate::proxy_pool::proxy_pool_check), Perm::Authenticated, "POST /api/proxy-pool/{id}/check");
     api = reg!(api, "/api/traffic/hooks", get(traffic::tamper_list_hooks).post(traffic::tamper_create_hook), Perm::Authenticated, "ANY /api/traffic/hooks");
     api = reg!(api, "/api/traffic/hooks/{id}", put(traffic::tamper_update_hook).delete(traffic::tamper_delete_hook), Perm::Authenticated, "ANY /api/traffic/hooks/{id}");
     api = reg!(api, "/api/traffic/hooks/{id}/toggle", post(traffic::tamper_toggle_hook), Perm::Authenticated, "POST /api/traffic/hooks/{id}/toggle");
@@ -318,6 +324,7 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
 
     // Security Governance: Current User / RBAC Users / Emergency Stop / Hash-Chained Audit / Safety Lab
     api = reg!(api, "/api/auth/me", get(security::auth_me), Perm::Authenticated, "GET /api/auth/me");
+    api = reg!(api, "/api/me", get(security::auth_me), Perm::Authenticated, "GET /api/me");
     api = reg!(api, "/api/users", get(security::list_users).post(security::create_user), Perm::Authenticated, "ANY /api/users");
     api = reg!(api, "/api/users/{id}/role", patch(security::update_user_role), Perm::Authenticated, "PATCH /api/users/{id}/role");
     api = reg!(api, "/api/users/{id}/disable", post(security::disable_user), Perm::Authenticated, "POST /api/users/{id}/disable");
@@ -435,6 +442,13 @@ mod tests {
             "GET /api/side-questions/{requestID}/events",
             "POST /api/side-questions/{requestID}/cancel",
             "GET /api/auth/me",
+            "GET /api/me",
+            "GET /api/traffic/surface",
+            "POST /api/traffic/diff-identity",
+            "POST /api/proxy-pool/{id}/check",
+            "ANY /api/tasks/{id}/dreamer",
+            "GET /api/tasks/{id}/dreamer/batches",
+            "POST /api/tasks/{id}/dreamer/run",
             "ANY /api/users",
             "PATCH /api/users/{id}/role",
             "POST /api/users/{id}/disable",

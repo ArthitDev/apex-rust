@@ -28,6 +28,8 @@ pub const ORCHESTRATION_TOOLS: &[&str] = &[
     "update_finding_report",
     "get_finding_traffic",
     "bind_finding_traffic",
+    "traffic_surface",
+    "diff_identity",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,8 +219,10 @@ mod tests {
 
     #[test]
     fn orchestration_tool_list_matches_apex_parity() {
-        assert_eq!(ORCHESTRATION_TOOLS.len(), 14);
+        assert_eq!(ORCHESTRATION_TOOLS.len(), 16);
         assert!(ORCHESTRATION_TOOLS.contains(&"spawn_task"));
         assert!(ORCHESTRATION_TOOLS.contains(&"bind_finding_traffic"));
+        assert!(ORCHESTRATION_TOOLS.contains(&"traffic_surface"));
+        assert!(ORCHESTRATION_TOOLS.contains(&"diff_identity"));
     }
 }

@@ -413,6 +413,7 @@ export default function DashboardPage() {
     };
     for (const t of tasks) {
       if (tokenTab !== "all" && (t.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
+      if (typeof t.created_at !== "string" || !t.created_at) continue;
       fold(
         t.created_at.slice(0, 10),
         t.tokens?.input_tokens ?? 0,
@@ -422,6 +423,7 @@ export default function DashboardPage() {
     }
     for (const c of convTokens) {
       if (tokenTab !== "all" && (c.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
+      if (typeof c.created_at !== "string" || !c.created_at) continue;
       fold(c.created_at.slice(0, 10), c.input_tokens, c.output_tokens, c.cache_read_tokens);
     }
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));

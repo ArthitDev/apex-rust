@@ -5,7 +5,7 @@ use crate::event::{Item, Limits, Message};
 use crate::http::{do_json, parse_url, validate_http_url};
 use crate::markdown::markdown_title;
 use crate::render::{asset_line, one_line, pack_item_count, rune_size, truncate_html};
-use crate::{severity_label, status_label, KIND_DISCORD};
+use crate::{format_with_severity, status_label, KIND_DISCORD};
 
 /// Discord rejects a webhook message whose content exceeds 2000 characters.
 pub const DISCORD_CONTENT_LIMIT: isize = 2000;
@@ -182,11 +182,12 @@ pub fn discord_batch_line(it: &Item, idx: usize, lim: Limits) -> String {
 }
 
 fn discord_batch_line_raw(it: &Item, idx: usize, lim: Limits) -> String {
+    let head = format_with_severity(&it.severity, " · ", it.title());
     let a = asset_line(&it.assets, lim.assets_shown);
     if !a.is_empty() {
-        format!("{}. {} · {} — {}", idx, severity_label(&it.severity), it.title(), a)
+        format!("{}. {} — {}", idx, head, a)
     } else {
-        format!("{}. {} · {}", idx, severity_label(&it.severity), it.title())
+        format!("{}. {}", idx, head)
     }
 }
 

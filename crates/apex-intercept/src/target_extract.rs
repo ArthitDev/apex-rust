@@ -94,6 +94,8 @@ static NO_TARGET_TOOLS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "traffic_get",
         "traffic_blob",
         "traffic_messages",
+        "diff_identity",
+        "traffic_surface",
     ])
 });
 
@@ -164,6 +166,10 @@ impl TargetList {
     }
 
     pub fn scan(&mut self, s: &str) {
+        self.scan_with_depth(s, 0);
+    }
+
+    fn scan_with_depth(&mut self, s: &str, depth: usize) {
         if s.is_empty() {
             return;
         }
@@ -193,6 +199,7 @@ impl TargetList {
             }
         }
 
+        let can_intent_no_slash = colon_count > 0 && contains_ascii_fold(s, "intent:#intent;");
         let can_url = colon_count > 0 && has_slash && s.contains("://");
         let can_bracket = has_lbracket && has_rbracket;
         let can_ipv6 = colon_count >= 2;
@@ -202,7 +209,8 @@ impl TargetList {
         let can_dev_tcp = has_slash && contains_ascii_fold(s, "/dev/");
         let can_ipv4_forms = has_digit && (dot_count > 0 || colon_count > 0);
 
-        if !can_url
+        if !can_intent_no_slash
+            && !can_url
             && !can_bracket
             && !can_ipv6
             && !can_ipv4
@@ -215,6 +223,18 @@ impl TargetList {
 
         let mut b = bytes.to_vec();
         let orig = if can_bracket { Some(bytes) } else { None };
+
+        if can_intent_no_slash {
+            let matches: Vec<(usize, usize)> = RE_INTENT_NO_SLASH
+                .find_iter(&b)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            for (s0, e0) in matches {
+                let rest = String::from_utf8_lossy(&b[s0 + "intent:".len()..e0]).into_owned();
+                self.scan_intent(&s[s0..e0], "", &rest, depth);
+                b[s0..e0].fill(b' ');
+            }
+        }
 
         if can_url {
             let matches: Vec<(usize, usize, usize, usize, usize, usize)> = RE_URL
@@ -230,17 +250,24 @@ impl TargetList {
                 let scheme = String::from_utf8_lossy(&b[s1..e1]).into_owned();
                 let auth = String::from_utf8_lossy(&b[s2..e2]).into_owned();
                 let mut found = false;
-                for host in url_hosts(&auth) {
-                    let cand = format!("{}{}", scheme, host);
-                    if let Some(t) = normalize_target(&cand) {
-                        if t.kind != TARGET_DOMAIN || valid_hostname(&t.host) {
-                            self.add(t);
-                            found = true;
+                if scheme.eq_ignore_ascii_case("intent://") {
+                    let rest = String::from_utf8_lossy(&b[e2..e0]).into_owned();
+                    found = self.scan_intent(&s[s0..e0], &auth, &rest, depth);
+                } else {
+                    for host in url_hosts(&auth) {
+                        let cand = format!("{}{}", scheme, host);
+                        if let Some(t) = normalize_target(&cand) {
+                            if (t.kind != TARGET_DOMAIN || valid_hostname(&t.host))
+                                && !app_scheme_label(&scheme, &t)
+                            {
+                                self.add(t);
+                                found = true;
+                            }
                         }
                     }
-                }
-                if found {
-                    self.urls.push(s[s0..e0].to_string());
+                    if found {
+                        self.urls.push(s[s0..e0].to_string());
+                    }
                 }
                 b[s0..s2].fill(b' ');
                 b[e2..e0].fill(b' ');
@@ -558,6 +585,9 @@ fn url_hosts(authority: &str) -> Vec<String> {
 static RE_URL: LazyLock<BytesRegex> = LazyLock::new(|| {
     BytesRegex::new(r#"(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"'<>`]*)[^\s"'<>`]*"#).unwrap()
 });
+static RE_INTENT_NO_SLASH: LazyLock<BytesRegex> = LazyLock::new(|| {
+    BytesRegex::new(r#"(?i)\bintent:#intent;[^\s"'<>`]*"#).unwrap()
+});
 static RE_BRACKETED: LazyLock<BytesRegex> = LazyLock::new(|| {
     BytesRegex::new(r"\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?").unwrap()
 });
@@ -651,5 +681,159 @@ fn valid_port(s: &str) -> i32 {
     match s.parse::<i32>() {
         Ok(n) if (1..=65535).contains(&n) => n,
         _ => 0,
+    }
+}
+
+static KNOWN_NETWORK_SCHEMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "http", "https", "ws", "wss", "h2", "h2c", "h3", "gopher", "gophers",
+        "webdav", "webdavs", "dav", "davs", "ftp", "ftps", "ftpes", "sftp", "tftp",
+        "scp", "ssh", "telnet", "telnets", "rlogin", "rsh", "rexec", "rdp", "vnc",
+        "spice", "smb", "smbs", "cifs", "nfs", "afp", "rsync", "file", "tcp",
+        "tcp4", "tcp6", "udp", "udp4", "udp6", "tls", "ssl", "dtls", "quic", "sctp",
+        "socks", "socks4", "socks4a", "socks5", "socks5h", "proxy", "redis", "rediss",
+        "valkey", "valkeys", "memcached", "postgres", "postgresql", "pg", "mysql",
+        "mysqlx", "mariadb", "mongodb", "mssql", "sqlserver", "oracle", "clickhouse",
+        "cockroach", "cockroachdb", "cassandra", "couchdb", "couchbase",
+        "elasticsearch", "opensearch", "neo4j", "neo4js", "bolt", "bolts",
+        "influxdb", "etcd", "consul", "zk", "zookeeper", "amqp", "amqps", "mqtt",
+        "mqtts", "nats", "stomp", "stomps", "kafka", "pulsar", "grpc", "grpcs",
+        "thrift", "rtsp", "rtsps", "rtmp", "rtmps", "mms", "sip", "sips", "xmpp",
+        "irc", "ircs", "ldap", "ldaps", "ldapi", "kerberos", "krb5", "dns", "doh",
+        "dot", "doq", "ntp", "snmp", "syslog", "whois", "finger", "dict", "imap",
+        "imaps", "smtp", "smtps", "pop", "pop3", "pop3s", "nntp", "nntps", "sieve",
+        "git", "svn", "hg", "bzr", "docker", "oci", "kube", "k8s", "coap", "coaps",
+        "ipp", "ipps", "lpd", "ajp", "fastcgi", "fcgi", "scgi", "uwsgi", "s3", "gs",
+        "az", "hdfs", "webhdfs", "swebhdfs",
+    ])
+});
+
+fn valid_uri_scheme(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+}
+
+fn app_scheme_label(scheme: &str, t: &Target) -> bool {
+    if t.kind != TARGET_DOMAIN || t.host == "localhost" || t.port != 0 {
+        return false;
+    }
+    let s = scheme
+        .strip_suffix("://")
+        .unwrap_or(scheme)
+        .to_ascii_lowercase();
+    if s == "content" || s == "intent" {
+        return true;
+    }
+    if t.host.contains('.') {
+        return false;
+    }
+    if KNOWN_NETWORK_SCHEMES.contains(s.as_str()) || s.contains('+') {
+        return false;
+    }
+    true
+}
+
+fn percent_decode_simple(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl TargetList {
+    fn scan_intent(&mut self, full: &str, authority: &str, rest: &str, depth: usize) -> bool {
+        let mut inner_scheme = String::new();
+        let mut fallbacks = Vec::new();
+        let mut path_part = rest;
+        if let Some(idx) = rest.to_ascii_lowercase().find("#intent;") {
+            path_part = &rest[..idx];
+            let spec = &rest[idx + "#intent;".len()..];
+            for part in spec.split(';') {
+                if part.eq_ignore_ascii_case("end") {
+                    break;
+                }
+                let Some((k, raw_v)) = part.split_once('=') else {
+                    continue;
+                };
+                let v = percent_decode_simple(raw_v).trim().to_string();
+                if k.eq_ignore_ascii_case("scheme") && valid_uri_scheme(&v) {
+                    inner_scheme = v.to_ascii_lowercase();
+                } else if k.eq_ignore_ascii_case("S.browser_fallback_url") && !v.is_empty() {
+                    fallbacks.push(v);
+                }
+            }
+        }
+        let mut authority_found = false;
+        if !authority.is_empty() {
+            let eff_scheme = if !inner_scheme.is_empty() && inner_scheme != "intent" {
+                format!("{}://", inner_scheme)
+            } else {
+                "intent://".to_string()
+            };
+            for host in url_hosts(authority) {
+                if let Some(t) = normalize_target(&format!("{}{}", eff_scheme, host)) {
+                    if (t.kind != TARGET_DOMAIN || valid_hostname(&t.host))
+                        && !app_scheme_label(&eff_scheme, &t)
+                    {
+                        self.add(t);
+                        authority_found = true;
+                    }
+                }
+            }
+            if authority_found {
+                if !inner_scheme.is_empty() && inner_scheme != "intent" {
+                    self.urls.push(format!("{}{}{}", eff_scheme, authority, path_part));
+                } else {
+                    self.urls.push(full.to_string());
+                }
+            }
+        }
+        if depth < 2 {
+            for fb in fallbacks {
+                self.scan_with_depth(&fb, depth + 1);
+            }
+        }
+        authority_found
+    }
+}
+
+#[cfg(test)]
+mod android_uri_tests {
+    use super::extract_targets;
+
+    #[test]
+    fn skips_android_app_uris_but_keeps_network_fallbacks() {
+        let cmd = br#"{"command":"adb shell am start -d 'content://com.example.provider/items' -d 'myapp://callback' -d 'intent://scan/#Intent;scheme=myapp;end'"}"#;
+        assert!(extract_targets("Bash", cmd).is_empty());
+
+        let with_fb = br#"{"command":"adb shell am start -d 'intent://open/#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fapp.example.com%2Flogin;end'"}"#;
+        let targets = extract_targets("Bash", with_fb);
+        assert!(targets.iter().any(|t| t.host == "open" && t.port == 0));
+        assert!(targets.iter().any(|t| t.host == "app.example.com" && t.port == 0));
+
+        let with_port = br#"{"command":"adb shell am start -d 'myapp://gateway:8443/cb'"}"#;
+        let targets2 = extract_targets("Bash", with_port);
+        assert_eq!(targets2.len(), 1);
+        assert_eq!(targets2[0].host, "gateway");
+        assert_eq!(targets2[0].port, 8443);
     }
 }

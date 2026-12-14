@@ -1007,6 +1007,14 @@ fn clip_output(s: &str) -> String {
     )
 }
 
+fn sandbox_bash_request(command: String, timeout_s: u64) -> apex_sandbox::ExecRequest {
+    apex_sandbox::ExecRequest {
+        argv: vec!["bash".into(), "-c".into(), command],
+        timeout_ms: (timeout_s * 1000) as i64,
+        ..Default::default()
+    }
+}
+
 async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, String> {
     let command = s_of(&input, "command");
     if command.is_empty() {
@@ -1028,9 +1036,11 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
     } else {
         gate.mode.as_str()
     };
-    let proxy = apex_agent::worker::proxy_env(&c.env.proxy_addr, "");
     if mode != apex_sandbox::MODE_OFF {
         // Fail closed: required mode never falls back to the host.
+        // Do not inject panel proxy_env (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY) into
+        // ExecRequest.env: apex-sandbox rejects them as reserved and the runner
+        // configures the per-task egress proxy inside the worker container itself.
         let Some(client) = gate.client else {
             return Err(
                 "sandbox is required but unavailable: refusing to run commands on the host".into(),
@@ -1042,17 +1052,28 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
             .task_egress_grants(c.task_id)
             .await
             .map_err(|e| format!("sandbox scope unavailable: {e}"))?;
-        let mut req = apex_sandbox::ExecRequest {
-            argv: vec!["bash".into(), "-c".into(), command],
-            timeout_ms: (timeout_s * 1000) as i64,
-            env: proxy.into_iter().collect(),
-            ..Default::default()
-        };
+        let mut req = sandbox_bash_request(command, timeout_s);
         for g in grants {
             if g.kind == "domain" {
                 req.scope_domains.push(g.value);
             } else {
                 req.scope_cidrs.push(g.value);
+            }
+        }
+        if let Ok(mut block_rules) = c.env.db.list_asset_intercept_rules().await {
+            if let Ok((tb, _)) = c.env.db.assets().task_intercept_rules_split(c.task_id).await {
+                block_rules.extend(tb);
+            }
+            let now = chrono::Utc::now();
+            for r in block_rules {
+                if !r.enabled || r.expires_at.is_some_and(|e| e <= now) {
+                    continue;
+                }
+                match r.kind.as_str() {
+                    "exact_domain" | "domain_suffix" => req.block_domains.push(r.pattern),
+                    "cidr" | "exact_ip" => req.block_cidrs.push(r.pattern),
+                    _ => {}
+                }
             }
         }
         let task_key = c.task_id.to_string();
@@ -1087,6 +1108,7 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
             cmd.env_remove(k);
         }
     }
+    let proxy = apex_agent::worker::proxy_env(&c.env.proxy_addr, "");
     for (k, v) in proxy {
         cmd.env(k, v);
     }
@@ -1252,7 +1274,20 @@ fn orchestration_readonly_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                         })
                     })
                     .collect();
-                Ok(pretty(&Value::Array(rows)))
+                let env_cfg = apex_agent::provider::ProviderConfig::from_env();
+                let env_llm = match env_cfg {
+                    Some(cfg) => json!({
+                        "configured": true,
+                        "format": cfg.format.as_str(),
+                        "model": cfg.model,
+                        "base_url_set": !cfg.base_url.trim().is_empty(),
+                    }),
+                    None => json!({ "configured": false }),
+                };
+                Ok(pretty(&json!({
+                    "profiles": rows,
+                    "env_llm": env_llm,
+                })))
             })
         }));
     }
@@ -1783,5 +1818,13 @@ mod tests {
         assert!(reporter.contains(&"list_task_findings".to_string()));
         assert!(!reporter.contains(&"Bash".to_string()));
         assert!(!reporter.contains(&"WebFetch".to_string()));
+    }
+
+    #[test]
+    fn sandbox_exec_request_omits_reserved_proxy_env() {
+        let mut req = sandbox_bash_request("echo ok".into(), 30);
+        assert!(req.env.is_empty());
+        apex_sandbox::validate::validate_exec_request(&mut req)
+            .expect("sandbox ExecRequest from run_bash must pass apex-sandbox validation");
     }
 }

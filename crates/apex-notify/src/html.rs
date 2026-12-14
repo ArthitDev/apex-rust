@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::event::{Item, Limits, Message};
 use crate::markdown::markdown_title;
 use crate::render::{asset_line, one_line, truncate_html};
-use crate::{severity_label, status_label};
+use crate::{format_with_severity_escaped, severity_label, status_label};
 
 pub fn html_severity_color(severity: &str) -> &'static str {
     match severity {
@@ -59,7 +59,7 @@ pub fn html_batch_intro(m: &Message) -> String {
         );
     }
     let mut parts = Vec::new();
-    for sev in ["critical", "high", "medium", "low"] {
+    for sev in ["critical", "high", "medium", "low", "info"] {
         let n = m.items.iter().filter(|it| it.severity == sev).count();
         if n > 0 {
             parts.push(format!(
@@ -96,12 +96,13 @@ pub fn html_item(it: &Item, full: bool, lim: Limits) -> String {
             color
         );
     }
-    let _ = write!(
-        b,
-        r#"<div style="font-weight:600;">{} &middot; {}</div>"#,
-        html_escape(&severity_label(&it.severity)),
-        html_escape(it.title())
+    let head = format_with_severity_escaped(
+        &it.severity,
+        " &middot; ",
+        &html_escape(it.title()),
+        html_escape,
     );
+    let _ = write!(b, r#"<div style="font-weight:600;">{}</div>"#, head);
 
     if !full {
         let mut extras = Vec::new();

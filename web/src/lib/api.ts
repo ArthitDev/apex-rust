@@ -1253,6 +1253,17 @@ export const api = {
     patch<ProxyPoolEntry>(`/proxy-pool/${id}`, body),
   deleteProxyPoolEntry: (id: number) => del<void>(`/proxy-pool/${id}`),
   activateProxyPoolEntry: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
+  checkProxyPoolEntry: (id: number) =>
+    post<ProxyPoolEntry & { ok: boolean; error?: string }>(`/proxy-pool/${id}/check`),
+  trafficSurface: (host: string, limit = 100) =>
+    get<{ host: string; endpoints: unknown[] }>(`/traffic/surface?host=${encodeURIComponent(host)}&limit=${limit}`),
+  diffIdentity: (baseline_id: string, candidate_id: string) =>
+    post<Record<string, unknown>>(`/traffic/diff-identity`, { baseline_id, candidate_id }),
+  taskDreamer: (taskId: string | number) => get<Record<string, unknown>>(`/tasks/${taskId}/dreamer`),
+  setTaskDreamer: (taskId: string | number, enabled: boolean) =>
+    put<Record<string, unknown>>(`/tasks/${taskId}/dreamer`, { enabled }),
+  taskDreamerBatches: (taskId: string | number) => get<{ batches: unknown[] }>(`/tasks/${taskId}/dreamer/batches`),
+  runTaskDreamer: (taskId: string | number) => post<Record<string, unknown>>(`/tasks/${taskId}/dreamer/run`),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),

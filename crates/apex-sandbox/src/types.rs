@@ -107,6 +107,10 @@ pub struct ExecRequest {
     pub scope_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_cidrs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_cidrs: Vec<String>,
     #[serde(skip)]
     pub dropped_scope: Vec<String>,
 }

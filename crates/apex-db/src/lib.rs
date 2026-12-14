@@ -19,6 +19,7 @@ pub mod coverage_frontier;
 pub mod coverage_ledger;
 pub mod db;
 pub mod digest;
+pub mod dreamer;
 pub mod error;
 pub mod exploration;
 pub mod exploration_sources;

@@ -368,22 +368,44 @@ impl DB {
         let rule_ptr = (rule_id != 0).then_some(rule_id);
         let source = intercept_source(rule_id, reason);
         let audit_json = first_audit_json(audit);
+        let turbo = match task_id.trim().parse::<i64>() {
+            Ok(tid) if tid > 0 => self.is_task_turbo(tid).await,
+            _ => false,
+        };
 
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-        )
-        .bind(rule_ptr)
-        .bind(conv_ptr)
-        .bind(task_ptr)
-        .bind(agent_name)
-        .bind(tool_name)
-        .bind(raw)
-        .bind(reason)
-        .bind(source)
-        .bind(audit_json)
-        .fetch_one(&self.pool)
-        .await?;
+        let id: i64 = if turbo {
+            sqlx::query_scalar(
+                "INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'allowed', $7, NOW(), $8, $9, 'turbo') RETURNING id",
+            )
+            .bind(rule_ptr)
+            .bind(conv_ptr)
+            .bind(task_ptr)
+            .bind(agent_name)
+            .bind(tool_name)
+            .bind(raw)
+            .bind(reason)
+            .bind(source)
+            .bind(audit_json)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+            )
+            .bind(rule_ptr)
+            .bind(conv_ptr)
+            .bind(task_ptr)
+            .bind(agent_name)
+            .bind(tool_name)
+            .bind(raw)
+            .bind(reason)
+            .bind(source)
+            .bind(audit_json)
+            .fetch_one(&self.pool)
+            .await?
+        };
         Ok(id)
     }
 

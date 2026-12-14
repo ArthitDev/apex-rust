@@ -610,6 +610,17 @@ impl Interceptor {
             ));
             return None;
         }
+        if ctx.runtime_egress_owner && ex.adb.contains(&key) {
+            ct.cover = COVER_DERIVED.to_string();
+            uses.push((
+                "adb_exempt".to_string(),
+                ex.digest.clone(),
+                key,
+                ct.clone(),
+                None,
+            ));
+            return None;
+        }
         if ex.stored.contains(&key) {
             if exemption_holds(ct) {
                 ct.cover = COVER_STORED.to_string();

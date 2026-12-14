@@ -44,6 +44,7 @@ pub struct DockerConfig {
     pub task_net_prefix: String,
     pub egress_net: String,
     pub task_dns: Vec<String>,
+    pub worker_memory_mib: i64,
 }
 
 pub(crate) struct TaskContainers {
@@ -108,6 +109,9 @@ impl DockerBackend {
         }
         if cfg.egress_net.is_empty() {
             cfg.egress_net = DEFAULT_EGRESS_NET.to_string();
+        }
+        if cfg.worker_memory_mib <= 0 {
+            cfg.worker_memory_mib = 2048;
         }
         let socket_path = cfg.socket_path.clone();
         Arc::new(Self {
@@ -190,9 +194,9 @@ impl DockerBackend {
         if status == StatusCode::OK {
             #[derive(serde::Deserialize)]
             struct NetInfo {
-                #[serde(rename = "Internal", default)]
+                #[serde(rename = "Internal", default, deserialize_with = "null_as_default")]
                 internal: bool,
-                #[serde(rename = "Labels", default)]
+                #[serde(rename = "Labels", default, deserialize_with = "null_as_default")]
                 labels: HashMap<String, String>,
             }
             let existing: NetInfo = serde_json::from_slice(&body)
@@ -252,72 +256,7 @@ impl DockerBackend {
                 msg.trim()
             )));
         }
-        #[derive(serde::Deserialize)]
-        struct NetCfg {
-            #[serde(rename = "Subnet", default)]
-            subnet: String,
-            #[serde(rename = "Gateway", default)]
-            gateway: String,
-        }
-        #[derive(serde::Deserialize)]
-        struct NetIPAM {
-            #[serde(rename = "Config", default)]
-            config: Vec<NetCfg>,
-        }
-        #[derive(serde::Deserialize)]
-        struct NetItem {
-            #[serde(rename = "Name", default)]
-            name: String,
-            #[serde(rename = "Driver", default)]
-            driver: String,
-            #[serde(rename = "IPAM", default)]
-            ipam: Option<NetIPAM>,
-        }
-        let nets: Vec<NetItem> = serde_json::from_slice(&body)
-            .map_err(|e| SandboxError::Other(format!("list networks: {e}")))?;
-
-        let mut never = must_parse_prefixes(NEVER_CIDRS);
-        let mut add = |p: IpNet| {
-            if !never.iter().any(|&q| prefix_contains_prefix(q, p)) {
-                never.push(p);
-            }
-        };
-        let mut egress = false;
-        for n in nets {
-            let configs = n.ipam.map(|i| i.config).unwrap_or_default();
-            for c in configs {
-                if (n.name == egress_net || n.name == task_net) && !c.subnet.is_empty() {
-                    let p: IpNet = c.subnet.parse().map_err(|e| {
-                        SandboxError::Other(format!(
-                            "network {}: subnet {:?}: {e}",
-                            n.name, c.subnet
-                        ))
-                    })?;
-                    add(p.trunc());
-                    if n.name == egress_net {
-                        egress = true;
-                    }
-                }
-                if n.driver == "bridge" && !c.gateway.is_empty() {
-                    let a: std::net::IpAddr = c.gateway.parse().map_err(|e| {
-                        SandboxError::Other(format!(
-                            "network {}: gateway {:?}: {e}",
-                            n.name, c.gateway
-                        ))
-                    })?;
-                    let a = unmap_ip(a);
-                    let len = if a.is_ipv4() { 32 } else { 128 };
-                    add(IpNet::new(a, len).unwrap());
-                }
-            }
-        }
-        if !egress {
-            return Err(SandboxError::Other(format!(
-                "network {egress_net}: no subnet found"
-            )));
-        }
-        let (never, _) = with_nat64_never(never, &[]);
-        Ok(join_prefixes(&never))
+        compute_proxy_never_list(&body, &egress_net, task_net)
     }
 
     pub(crate) async fn connect_network(
@@ -388,6 +327,9 @@ impl DockerBackend {
         if status == StatusCode::NOT_FOUND {
             return Ok(());
         }
+        if status == StatusCode::CONFLICT && is_removal_in_progress(&body) {
+            return self.wait_container_gone(&enc, id_or_name).await;
+        }
         if status.as_u16() >= 300 {
             let msg = String::from_utf8_lossy(&body[..body.len().min(4096)]);
             return Err(SandboxError::Other(format!(
@@ -397,6 +339,25 @@ impl DockerBackend {
             )));
         }
         Ok(())
+    }
+
+    async fn wait_container_gone(&self, enc: &str, name: &str) -> Result<(), SandboxError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (status, _) = self
+                .docker_do(Method::GET, &format!("/containers/{enc}/json"), None, None)
+                .await
+                .map_err(|e| SandboxError::Other(format!("wait container {name} removal: {e}")))?;
+            if status == StatusCode::NOT_FOUND {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(SandboxError::Other(format!(
+                    "container {name}: removal still in progress after 5s"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     pub(crate) async fn start_container(&self, id: &str) -> Result<(), SandboxError> {
@@ -429,11 +390,15 @@ impl DockerBackend {
             )
             .await?;
         if status == StatusCode::CONFLICT {
-            let reclaim_id = self.reclaim_name_holder(name, spec).await?;
-            if !reclaim_id.is_empty() {
-                self.remove_container(&reclaim_id).await.map_err(|e| {
-                    SandboxError::Other(format!("create container {name}: reclaim after HTTP 409: {e}"))
-                })?;
+            if is_removal_in_progress(&body) {
+                self.wait_container_gone(&enc, name).await?;
+            } else {
+                let reclaim_id = self.reclaim_name_holder(name, spec).await?;
+                if !reclaim_id.is_empty() {
+                    self.remove_container(&reclaim_id).await.map_err(|e| {
+                        SandboxError::Other(format!("create container {name}: reclaim after HTTP 409: {e}"))
+                    })?;
+                }
             }
             let (rstatus, rbody) = self
                 .docker_do(
@@ -494,7 +459,7 @@ impl DockerBackend {
         }
         #[derive(serde::Deserialize)]
         struct InfoCfg {
-            #[serde(rename = "Labels", default)]
+            #[serde(rename = "Labels", default, deserialize_with = "null_as_default")]
             labels: HashMap<String, String>,
         }
         #[derive(serde::Deserialize)]
@@ -552,6 +517,8 @@ impl DockerBackend {
         task_id: &str,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
     ) -> Result<Arc<Mutex<TaskContainers>>, SandboxError> {
         let prefix = self.cfg.lock().await.task_net_prefix.clone();
         let tc = {
@@ -566,8 +533,15 @@ impl DockerBackend {
                 })
                 .clone()
         };
-        self.ensure_task_state(&tc, scope_domains, scope_cidrs, None)
-            .await?;
+        self.ensure_task_state(
+            &tc,
+            scope_domains,
+            scope_cidrs,
+            block_domains,
+            block_cidrs,
+            None,
+        )
+        .await?;
         Ok(tc)
     }
 
@@ -576,6 +550,8 @@ impl DockerBackend {
         tc_arc: &Arc<Mutex<TaskContainers>>,
         scope_domains: &[String],
         scope_cidrs: &[String],
+        block_domains: &[String],
+        block_cidrs: &[String],
         epoch: Option<u64>,
     ) -> Result<(), SandboxError> {
         let mut tc = tc_arc.lock().await;
@@ -597,7 +573,7 @@ impl DockerBackend {
         tc.net_name = net_name.clone();
         let proxy_name = format!("apex-egress-{task_id}");
         let worker_name = format!("apex-worker-{task_id}");
-        let sh = scope_fingerprint(scope_domains, scope_cidrs);
+        let sh = scope_fingerprint_full(scope_domains, scope_cidrs, block_domains, block_cidrs);
 
         if tc.scope_hash == sh {
             let proxy_ok = !tc.proxy_id.is_empty() && self.start_container(&tc.proxy_id).await.is_ok();
@@ -646,6 +622,8 @@ impl DockerBackend {
                     format!("APEX_TASK_ID={task_id}"),
                     format!("APEX_SCOPE_DOMAINS={}", scope_domains.join(",")),
                     format!("APEX_SCOPE_CIDRS={}", scope_cidrs.join(",")),
+                    format!("APEX_BLOCK_DOMAINS={}", block_domains.join(",")),
+                    format!("APEX_BLOCK_CIDRS={}", block_cidrs.join(",")),
                     format!("APEX_PROXY_PORT={DEFAULT_PROXY_PORT}"),
                     format!("APEX_SOCKS_PORT={DEFAULT_SOCKS_PORT}"),
                     "APEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
@@ -710,7 +688,7 @@ impl DockerBackend {
                     "CapDrop": ["ALL"],
                     "SecurityOpt": ["no-new-privileges:true"],
                     "PidsLimit": 512i64,
-                    "Memory": 2i64 << 30,
+                    "Memory": (cfg.worker_memory_mib.max(64)) << 20,
                     "NanoCpus": 2_000_000_000i64,
                     "Tmpfs": {
                         "/tmp": "rw,noexec,nosuid,size=512m",
@@ -954,7 +932,7 @@ impl Backend for DockerBackend {
         struct CItem {
             #[serde(rename = "Id")]
             id: String,
-            #[serde(rename = "Labels", default)]
+            #[serde(rename = "Labels", default, deserialize_with = "null_as_default")]
             labels: HashMap<String, String>,
         }
         let list: Vec<CItem> = serde_json::from_slice(&body)
@@ -1011,7 +989,13 @@ impl Backend for DockerBackend {
 
     async fn exec(&self, task_id: &str, req: ExecRequest) -> Result<ExecResponse, SandboxError> {
         let tc_arc = self
-            .ensure_task(task_id, &req.scope_domains, &req.scope_cidrs)
+            .ensure_task(
+                task_id,
+                &req.scope_domains,
+                &req.scope_cidrs,
+                &req.block_domains,
+                &req.block_cidrs,
+            )
             .await?;
         let worker_id = tc_arc.lock().await.worker_id.clone();
         if worker_id.is_empty() {
@@ -1108,11 +1092,32 @@ impl Backend for DockerBackend {
 }
 
 pub fn scope_fingerprint(domains: &[String], cidrs: &[String]) -> String {
+    scope_fingerprint_full(domains, cidrs, &[], &[])
+}
+
+pub fn scope_fingerprint_full(
+    domains: &[String],
+    cidrs: &[String],
+    block_domains: &[String],
+    block_cidrs: &[String],
+) -> String {
     let mut d = domains.to_vec();
     let mut c = cidrs.to_vec();
     d.sort();
     c.sort();
-    format!("{}|{}", d.join(","), c.join(","))
+    if block_domains.is_empty() && block_cidrs.is_empty() {
+        return format!("{}|{}", d.join(","), c.join(","));
+    }
+    let mut bd = block_domains.to_vec();
+    let mut bc = block_cidrs.to_vec();
+    bd.sort();
+    bc.sort();
+    format!("{}|{}|!{}|!{}", d.join(","), c.join(","), bd.join(","), bc.join(","))
+}
+
+fn is_removal_in_progress(body: &[u8]) -> bool {
+    let msg = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
+    msg.contains("removal") && msg.contains("in progress")
 }
 
 pub fn sha256_hex(raw: &[u8]) -> String {
@@ -1172,4 +1177,101 @@ pub fn demux_docker_stream(
         String::from_utf8_lossy(&err_buf).into_owned(),
         truncated,
     ))
+}
+
+/// Deserializes an explicit JSON `null` (or missing field with `#[serde(default)]`) as `T::default()`.
+/// Docker Engine API returns `null` instead of `[]` or `{}` for empty IPAM configs and labels.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<T> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Computes the worker proxy `never` CIDR list from a Docker `/networks` JSON payload.
+pub(crate) fn compute_proxy_never_list(
+    nets_json: &[u8],
+    egress_net: &str,
+    task_net: &str,
+) -> Result<String, SandboxError> {
+    #[derive(serde::Deserialize)]
+    struct NetCfg {
+        #[serde(rename = "Subnet", default, deserialize_with = "null_as_default")]
+        subnet: String,
+        #[serde(rename = "Gateway", default, deserialize_with = "null_as_default")]
+        gateway: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct NetIPAM {
+        #[serde(rename = "Config", default, deserialize_with = "null_as_default")]
+        config: Vec<NetCfg>,
+    }
+    #[derive(serde::Deserialize)]
+    struct NetItem {
+        #[serde(rename = "Name", default, deserialize_with = "null_as_default")]
+        name: String,
+        #[serde(rename = "Driver", default, deserialize_with = "null_as_default")]
+        driver: String,
+        #[serde(rename = "IPAM", default)]
+        ipam: Option<NetIPAM>,
+    }
+    let nets: Vec<NetItem> = serde_json::from_slice(nets_json)
+        .map_err(|e| SandboxError::Other(format!("list networks: {e}")))?;
+
+    let mut never = must_parse_prefixes(NEVER_CIDRS);
+    let mut add = |p: IpNet| {
+        if !never.iter().any(|&q| prefix_contains_prefix(q, p)) {
+            never.push(p);
+        }
+    };
+    let mut egress = false;
+    for n in nets {
+        let configs = n.ipam.map(|i| i.config).unwrap_or_default();
+        for c in configs {
+            if (n.name == egress_net || n.name == task_net) && !c.subnet.is_empty() {
+                let p: IpNet = c.subnet.parse().map_err(|e| {
+                    SandboxError::Other(format!("network {}: subnet {:?}: {e}", n.name, c.subnet))
+                })?;
+                add(p.trunc());
+                if n.name == egress_net {
+                    egress = true;
+                }
+            }
+            if n.driver == "bridge" && !c.gateway.is_empty() {
+                let a: std::net::IpAddr = c.gateway.parse().map_err(|e| {
+                    SandboxError::Other(format!("network {}: gateway {:?}: {e}", n.name, c.gateway))
+                })?;
+                let a = unmap_ip(a);
+                let len = if a.is_ipv4() { 32 } else { 128 };
+                add(IpNet::new(a, len).unwrap());
+            }
+        }
+    }
+    if !egress {
+        return Err(SandboxError::Other(format!(
+            "network {egress_net}: no subnet found"
+        )));
+    }
+    let (never, _) = with_nat64_never(never, &[]);
+    Ok(join_prefixes(&never))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_proxy_never_list;
+
+    #[test]
+    fn proxy_never_list_tolerates_null_ipam_config() {
+        let payload = br#"[
+            {"Name":"none","Driver":"null","IPAM":{"Driver":"default","Options":null,"Config":null}},
+            {"Name":"host","Driver":"host","IPAM":{"Driver":"default","Config":null}},
+            {"Name":"apex-egress","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.28.0.0/16","Gateway":"172.28.0.1"}]}},
+            {"Name":"apex-task-1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.29.0.0/16","Gateway":"172.29.0.1"}]}}
+        ]"#;
+        let out = compute_proxy_never_list(payload, "apex-egress", "apex-task-1")
+            .expect("should accept null IPAM Config from Docker");
+        assert!(out.contains("172.28.0.0/16"), "missing egress subnet in {out}");
+        assert!(out.contains("172.29.0.0/16"), "missing task subnet in {out}");
+    }
 }

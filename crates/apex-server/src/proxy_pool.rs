@@ -257,6 +257,69 @@ pub async fn proxy_pool_delete(
     ok_json(json!({ "deleted": id }))
 }
 
+/// Probes a stored proxy pool entry by ID (never accepting a user-supplied URL in the body)
+/// via a bounded TCP connect + proxy parser validation, then records `last_check_at`/`last_check_ok`.
+pub async fn proxy_pool_check(
+    State(srv): State<Arc<Server>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    if id <= 0 {
+        return Err(ApiError::bad_request("bad proxy pool entry id"));
+    }
+    let entry = srv
+        .db()
+        .get_proxy_pool_entry(id)
+        .await
+        .map_err(map_proxy_pool_err)?;
+    let parsed = url::Url::parse(&entry.address)
+        .map_err(|_| ApiError::bad_request("stored proxy address is malformed"))?;
+    let host = parsed.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+    let port = parsed.port_or_known_default().unwrap_or_else(|| {
+        if parsed.scheme().eq_ignore_ascii_case("socks5") {
+            1080
+        } else {
+            80
+        }
+    });
+    let mut check_ok = false;
+    let mut error_msg: Option<String> = None;
+    if reqwest::Proxy::all(&entry.address).is_err() {
+        error_msg = Some("invalid proxy URL".to_string());
+    } else {
+        let target = format!("{host}:{port}");
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::net::TcpStream::connect(&target),
+        )
+        .await
+        {
+            Ok(Ok(_stream)) => {
+                check_ok = true;
+            }
+            Ok(Err(e)) => {
+                error_msg = Some(format!("proxy unreachable: {e}"));
+            }
+            Err(_) => {
+                error_msg = Some("proxy check timed out".to_string());
+            }
+        }
+    }
+    let updated = srv
+        .db()
+        .record_proxy_pool_check(id, check_ok, None)
+        .await
+        .map_err(map_proxy_pool_err)?;
+    let mut val = serde_json::to_value(proxy_pool_entry_dto(&updated))
+        .map_err(|_| ApiError::internal("serialize proxy pool dto"))?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("ok".to_string(), json!(check_ok));
+        if let Some(err) = error_msg {
+            obj.insert("error".to_string(), json!(err));
+        }
+    }
+    ok_json(val)
+}
+
 /// Returns the current global proxy setting and the active pool entry's
 /// `(id, label)` without exposing the address.
 pub async fn global_proxy_view(srv: &Server) -> (String, Option<GlobalProxyEntryRef>) {
