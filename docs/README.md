@@ -40,6 +40,7 @@
 | [`task-archive-storage.th.md`](operations/task-archive-storage.th.md) | การจัดเก็บและกู้คืน Task archive |
 | [`context-telemetry.th.md`](operations/context-telemetry.th.md) | ระบบเก็บข้อมูล Telemetry ของบริบท LLM |
 | [`maas-cache-affinity.th.md`](operations/maas-cache-affinity.th.md) | การจัดการ Cache affinity สำหรับ MaaS / LLM Providers |
+| [`turbo-and-dreamer.th.md`](operations/turbo-and-dreamer.th.md) | Turbo mode (อนุมัติ `ask` อัตโนมัติพร้อม Audit) และ Dreamer (รวบรวมความจำของ Task) |
 
 ---
 
@@ -71,6 +72,7 @@
 | [`traffic-socks5-udp.th.md`](traffic/traffic-socks5-udp.th.md) | การรองรับ SOCKS5 UDP relay |
 | [`traffic-transparent.th.md`](traffic/traffic-transparent.th.md) | โหมด Transparent proxy |
 | [`scanner-user-agent.th.md`](traffic/scanner-user-agent.th.md) | การกำหนด User-Agent สำหรับเครื่องมือสแกน |
+| [`traffic-surface-and-identity-diff.th.md`](traffic/traffic-surface-and-identity-diff.th.md) | แผนที่ Endpoint ที่ดักได้, การเทียบ Response ระหว่างตัวตน และ Traffic retention |
 
 ---
 

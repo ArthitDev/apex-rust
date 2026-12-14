@@ -40,6 +40,10 @@ Process จะพิมพ์บรรทัด `[config] snapshot {...}` หน
 | Trusted proxies (login rate limit) | `APEX_TRUSTED_PROXIES` (IP/CIDR คั่นด้วยจุลภาค; ว่าง = ไม่เชื่อถือ Proxy ใด) | `server.ParseTrustedProxies` |
 | Target user agent | `APEX_TARGET_USER_AGENT` (ใช้เมื่อ Noise profile ไม่ใช่ `off`) | `egress.ProfileByName` |
 | Budgets | `APEX_TASK_BUDGET_TOKENS` / `_TURNS`, `APEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
+| LLM private endpoints | `APEX_LLM_PRIVATE_ENDPOINTS` (`host:port` คั่นด้วยจุลภาค) อนุญาตให้ `base_url`/`proxy` ของ LLM profile ชี้ไป IP ภายใน (loopback, RFC 1918, CGNAT, link-local, ULA) ได้ ถ้าไม่ระบุจะถูกปฏิเสธ ยกเว้น Ollama `localhost:11434` | `handlers/llm.rs` `validate_llm_endpoint_url` |
+| ADB endpoints (worker) | `APEX_ADB_ENDPOINTS` (`host:port` คั่นด้วยจุลภาค) ยกเว้น ADB bridge ที่ระบุจาก Target gate สำหรับ Worker เท่านั้น ไม่รับ CIDR, ค่าที่ไม่มีพอร์ต, link-local หรือ metadata | `apex-intercept` `parse_adb_endpoints` |
+| Worker memory | `APEX_WORKER_MEMORY_MIB` (ค่าเริ่มต้น `2048`) ขีดจำกัดหน่วยความจำของคอนเทนเนอร์ Worker บน Docker backend | `apex-runner` |
+| Traffic retention | Setting `traffic_retention_days` (`0`–`3650`, `0` = เก็บตลอด) ลบ Exchange ที่เก่ากว่ากำหนดพร้อม Body/FTS/Stream | `handlers/settings.rs` |
 
 โปรไฟล์ Agent, Providers, การแจ้งเตือน และค่า Runtime อื่นๆ เก็บอยู่ในฐานข้อมูลและแก้ไขได้ที่ **System → LLM / Settings / Notify**
 
