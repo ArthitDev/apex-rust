@@ -56,10 +56,11 @@ import type { TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { ProxyPoolPanel } from "./_components/proxy-pool-panel";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
-import { createTrafficPageState, trafficPageReducer } from "./_state/traffic-page.reducer";
+import { createTrafficPageState, type TrafficViewTab, trafficPageReducer } from "./_state/traffic-page.reducer";
 
 function MethodBadge({ method }: { method: string }) {
   return <Badge className="shrink-0 font-mono">{method}</Badge>;
@@ -445,16 +446,21 @@ export default function TrafficPage() {
 
       <Tabs
         value={viewTab}
-        onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" } })}
+        onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as TrafficViewTab } })}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
         <TabsList className="w-fit">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
           <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
+          <TabsTrigger value="proxy-pool">{t("Proxy pool")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
           <TamperHooksPanel recentExchanges={exchanges} />
+        </TabsContent>
+
+        <TabsContent value="proxy-pool" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
+          <ProxyPoolPanel />
         </TabsContent>
 
         <TabsContent value="exchanges" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">

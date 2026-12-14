@@ -12,11 +12,12 @@
 
 import fr from "./locales/fr.json";
 import ptBR from "./locales/pt-BR.json";
+import th from "./locales/th.json";
 import tr from "./locales/tr.json";
 import vi from "./locales/vi.json";
 import zhCN from "./locales/zh-CN.json";
 
-export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "vi";
+export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "vi" | "th";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -29,6 +30,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "pt-BR", label: "Português" },
   { code: "zh-CN", label: "简体中文" },
   { code: "vi", label: "Tiếng Việt" },
+  { code: "th", label: "ไทย" },
 ];
 
 const STORAGE_KEY = "apex.locale";
@@ -40,6 +42,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
   "pt-BR": ptBR as Record<string, string>,
   "zh-CN": zhCN as Record<string, string>,
   vi: vi as Record<string, string>,
+  th: th as Record<string, string>,
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -49,6 +52,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   "pt-BR": "pt-BR",
   "zh-CN": "zh-CN",
   vi: "vi-VN",
+  th: "th-TH",
 };
 
 function detectLocale(): Locale {

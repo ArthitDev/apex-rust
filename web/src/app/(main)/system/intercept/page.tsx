@@ -29,6 +29,7 @@ import {
   classifyRuleExpiry,
   type RuleTtlMode,
 } from "../security/_state/security-governance";
+import { TargetExemptionsPanel } from "./_components/target-exemptions-panel";
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
 import { initialJudgeCardState, judgeCardReducer } from "./_state/judge-card.reducer";
 
@@ -431,7 +432,7 @@ function JudgeCard() {
 // ---- page ----
 
 export default function InterceptPage() {
-  const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
+  const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge", "exemptions"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
   const { items: rules } = state.list;
   const loading = !state.list.loaded;
@@ -625,6 +626,7 @@ export default function InterceptPage() {
         <TabsList>
           <TabsTrigger value="rules">{t("Interception rules")}</TabsTrigger>
           <TabsTrigger value="judge">{t("Model config")}</TabsTrigger>
+          <TabsTrigger value="exemptions">{t("Exemptions")}</TabsTrigger>
         </TabsList>
 
         {/* ---- tab: interception rules ---- */}
@@ -749,6 +751,11 @@ export default function InterceptPage() {
         {/* ---- tab: model config ---- */}
         <TabsContent value="judge" className="mt-4">
           <JudgeCard />
+        </TabsContent>
+
+        {/* ---- tab: target-gate exemptions ---- */}
+        <TabsContent value="exemptions" className="mt-4">
+          <TargetExemptionsPanel />
         </TabsContent>
       </Tabs>
 
@@ -932,10 +939,7 @@ export default function InterceptPage() {
 
             <div className="space-y-3">
               <Field label={t("Time-boxed expiration")}>
-                <Select
-                  value={form.ttl_mode}
-                  onValueChange={(v) => set({ ttl_mode: v as RuleTtlMode })}
-                >
+                <Select value={form.ttl_mode} onValueChange={(v) => set({ ttl_mode: v as RuleTtlMode })}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>

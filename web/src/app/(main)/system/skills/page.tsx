@@ -34,12 +34,13 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import type { MissingSkill, SkillItem } from "@/lib/types";
+import type { MissingSkill, SkillGap, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -49,6 +50,7 @@ import {
   type PendingDelete,
   type Selected,
   skillsPageReducer,
+  sortSkillGaps,
 } from "./_state/skills-page.reducer";
 
 // ── Tree node ──────────────────────────────────────────────────────────────
@@ -119,6 +121,70 @@ function sortNodes(nodes: TreeNode[]): void {
   }
 }
 
+// ── Skill gaps ──────────────────────────────────────────────────────────────
+// What agents tried to load but did not find, per agent and task category (GET /skill-gaps).
+// Complements the "missed calls" popover, which counts calls per missing skill name.
+function SkillGapsPanel({ gaps, error }: { gaps: SkillGap[] | null; error: string }) {
+  const rows = React.useMemo(() => sortSkillGaps(gaps ?? []), [gaps]);
+  return (
+    <div className="space-y-2">
+      <Label className="text-xs text-muted-foreground">
+        {t("Skill gaps")}
+        {rows.length > 0 && <span className="ml-1 font-normal"> ({rows.length})</span>}
+      </Label>
+      <p className="text-muted-foreground text-xs">
+        {t("Skills agents tried to load but did not find, most missed first. Write these skills to close the gap.")}
+      </p>
+      {error ? (
+        <p role="alert" className="rounded-lg border border-destructive/40 p-3 text-destructive text-xs">
+          {t("Failed to load skill gaps: {error}", { error })}
+        </p>
+      ) : gaps === null ? (
+        <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-center text-xs">
+          {t("Loading skill gaps…")}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-center text-xs">
+          {t("No skill gaps recorded — agents found every skill they asked for.")}
+        </p>
+      ) : (
+        <div className="overflow-hidden rounded-lg border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("Skill")}</TableHead>
+                <TableHead>{t("Agent")}</TableHead>
+                <TableHead className="w-24">{t("Category")}</TableHead>
+                <TableHead className="w-20 text-right">{t("Misses")}</TableHead>
+                <TableHead className="w-20 text-right">{t("Hits")}</TableHead>
+                <TableHead className="w-32 text-right">{t("Last seen")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((g) => (
+                <TableRow key={`${g.skill}|${g.agent_key}|${g.category_id}`}>
+                  <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={g.skill}>
+                    {g.skill}
+                  </TableCell>
+                  <TableCell className="text-xs">{g.agent_key || "—"}</TableCell>
+                  <TableCell className="font-mono text-xs tabular-nums">
+                    {g.category_id > 0 ? `#${g.category_id}` : "—"}
+                  </TableCell>
+                  <TableCell className="text-right text-xs font-medium tabular-nums">{g.misses}</TableCell>
+                  <TableCell className="text-right text-xs tabular-nums text-muted-foreground">{g.hits}</TableCell>
+                  <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
+                    {formatShortDateTime(g.last_seen * 1000, { seconds: false, empty: "—" })}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Overview (empty-state) ──────────────────────────────────────────────────
 // Shown when nothing is selected: a library-wide snapshot from data already loaded
 // (the skill list carries per-skill usage; missing is fetched alongside). No extra
@@ -126,10 +192,14 @@ function sortNodes(nodes: TreeNode[]): void {
 function SkillsOverview({
   skills,
   missing,
+  gaps,
+  gapsError,
   onSelect,
 }: {
   skills: SkillItem[];
   missing: MissingSkill[];
+  gaps: SkillGap[] | null;
+  gapsError: string;
   onSelect: (name: string) => void;
 }) {
   const agg = React.useMemo(() => {
@@ -155,10 +225,11 @@ function SkillsOverview({
 
   if (skills.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground">
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col justify-center gap-6">
+        <p className="text-center text-sm text-muted-foreground">
           {t('No skills yet — click "Create" or "Upload archive" on the left to get started')}
         </p>
+        {((gaps?.length ?? 0) > 0 || gapsError) && <SkillGapsPanel gaps={gaps} error={gapsError} />}
       </div>
     );
   }
@@ -285,6 +356,8 @@ function SkillsOverview({
           )}
         </div>
       </div>
+
+      <SkillGapsPanel gaps={gaps} error={gapsError} />
     </div>
   );
 }
@@ -294,7 +367,7 @@ export default function SkillsPage() {
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { library, expanded, selected, editor, inlineCreate, newSkill, detailMcps, usage, pendingDelete, requests } =
     state;
-  const { skills, agents, mcpOptions, missing, visibility } = library;
+  const { skills, agents, mcpOptions, missing, gaps, gapsError, visibility } = library;
 
   // file editor
   const { content: fileContent, loading: fileLoading, dirty } = editor;
@@ -346,6 +419,13 @@ export default function SkillsPage() {
       .missingSkills()
       .then((items) => dispatch({ type: "libraryChanged", patch: { missing: items } }))
       .catch((error) => console.error("Failed to load missing skills:", error));
+    api
+      .skillGaps()
+      .then((items) => dispatch({ type: "libraryChanged", patch: { gaps: items, gapsError: "" } }))
+      .catch((error) => {
+        console.error("Failed to load skill gaps:", error);
+        dispatch({ type: "libraryChanged", patch: { gapsError: (error as Error).message } });
+      });
     api
       .skills()
       .then((ss) => {
@@ -959,6 +1039,8 @@ export default function SkillsPage() {
             <SkillsOverview
               skills={skills}
               missing={missing}
+              gaps={gaps}
+              gapsError={gapsError}
               onSelect={(name) => setSelected({ skill: name, path: null })}
             />
           )}

@@ -104,6 +104,7 @@ import type {
   InterceptRuleInput,
   JudgeConfig,
   JudgeUsage,
+  LLMContextSummary,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -121,6 +122,8 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ProxyPoolEntry,
+  ProxyPoolEntryInput,
   RbacUser,
   RbacUsersResponse,
   SafetyLabReport,
@@ -134,6 +137,7 @@ import type {
   SharedBrowserInput,
   SharedBrowserStatus,
   SkillCall,
+  SkillGap,
   SkillItem,
   SSProject,
   SSTask,
@@ -144,6 +148,8 @@ import type {
   TamperHookInput,
   TamperHooksListResp,
   TamperHookVersion,
+  TargetExemption,
+  TargetExemptionChange,
   Task,
   TaskArchive,
   TaskArchivePage,
@@ -406,6 +412,21 @@ export const api = {
       explicit_opt_out_tasks: number;
       observed_at: string;
     }>("/target-gate/posture", { signal }),
+  // The exemption list is replaced as a whole (PUT) and every replacement is audited server-side.
+  targetExemptions: () =>
+    get<{ exemptions?: TargetExemption[] | null }>("/target-gate/exemptions").then((r) => arr(r.exemptions)),
+  setTargetExemptions: (exemptions: TargetExemption[]) =>
+    put<{ exemptions?: TargetExemption[] | null }>("/target-gate/exemptions", { exemptions }).then((r) =>
+      arr(r.exemptions),
+    ),
+  targetExemptionHistory: (limit = 50) =>
+    get<unknown>(`/target-gate/exemptions/history?limit=${limit}`).then((r) =>
+      unwrapList<TargetExemptionChange>(r, "history").map((change) => ({
+        ...change,
+        before: Array.isArray(change.before) ? change.before : null,
+        after: Array.isArray(change.after) ? change.after : [],
+      })),
+    ),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
@@ -542,9 +563,7 @@ export const api = {
     ),
   deleteTaskArchive: (id: number) => del<TaskArchive>(`/task-archives/${id}`),
   deleteTaskArchives: (archiveIds: number[]) =>
-    post<unknown>("/task-archives/delete/batch", taskArchiveActionBatchPayload(archiveIds)).then(
-      normalizeArchiveBatch,
-    ),
+    post<unknown>("/task-archives/delete/batch", taskArchiveActionBatchPayload(archiveIds)).then(normalizeArchiveBatch),
   controlIntent: (
     taskId: string,
     intentId: string,
@@ -643,7 +662,8 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<unknown>(`/tasks/${id}/scope`).then((r) => ({ scope: unwrapList<TaskScopeRow>(r, "scope") })),
+  taskScope: (id: string) =>
+    get<unknown>(`/tasks/${id}/scope`).then((r) => ({ scope: unwrapList<TaskScopeRow>(r, "scope") })),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
@@ -655,7 +675,8 @@ export const api = {
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
   // ---- workspace file manager (workDir) ----
-  workspaceList: (path = "") => get<unknown>(`/workspace/list?path=${encodeURIComponent(path)}`).then((r) => normalizeWorkspaceListing(r, path)),
+  workspaceList: (path = "") =>
+    get<unknown>(`/workspace/list?path=${encodeURIComponent(path)}`).then((r) => normalizeWorkspaceListing(r, path)),
   workspaceRead: (path: string) => get<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`),
   workspaceWrite: (path: string, content: string) =>
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
@@ -789,7 +810,9 @@ export const api = {
     if (task) p.set("task", task);
     if (company) p.set("company", company);
     const qs = p.toString();
-    return get<unknown>(`/exploration/findings${qs ? `?${qs}` : ""}`).then((r) => unwrapList<unknown>(r, "items", "findings").map(normalizeFinding));
+    return get<unknown>(`/exploration/findings${qs ? `?${qs}` : ""}`).then((r) =>
+      unwrapList<unknown>(r, "items", "findings").map(normalizeFinding),
+    );
   },
   findingsPage: (q: FindingQuery) => {
     const p = findingFilterParams(q);
@@ -967,8 +990,7 @@ export const api = {
       goal: description,
     }).then(normalizeDeepenFinding),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
-  tokenStats: (task?: string) =>
-    get<unknown>(`/exploration/tokens${tq(task)}`).then(normalizeTokenStats),
+  tokenStats: (task?: string) => get<unknown>(`/exploration/tokens${tq(task)}`).then(normalizeTokenStats),
   tokenDaily: (days = 30) => get<DailyTokenBucket[]>(`/tokens/daily?days=${days}`).then(arr),
   conversationTokens: () =>
     get<ConvTokenSummary[]>("/tokens/conversations")
@@ -1024,8 +1046,7 @@ export const api = {
 
   // Main-agent conversation segments of a task. Each segment is a resettable session
   // (clean transcript/context) over the same task; `current` is the writable one.
-  mainSessions: (task: string) =>
-    get<unknown>(`/exploration/main-sessions${tq(task)}`).then(normalizeMainSessions),
+  mainSessions: (task: string) => get<unknown>(`/exploration/main-sessions${tq(task)}`).then(normalizeMainSessions),
   // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
@@ -1135,9 +1156,7 @@ export const api = {
       throw new ApiError(t("HAR export failed: {error}", { error: msg }), r.status);
     }
     const blob = await r.blob();
-    const { exported, matched, truncated, truncatedReason } = normalizeHARExportHeaders((name) =>
-      r.headers.get(name),
-    );
+    const { exported, matched, truncated, truncatedReason } = normalizeHARExportHeaders((name) => r.headers.get(name));
     const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objectUrl;
@@ -1161,9 +1180,21 @@ export const api = {
   updateTrafficHook: (id: number, body: TamperHookInput) => put<TamperHook>(`/traffic/hooks/${id}`, body),
   deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
   toggleTrafficHook: (id: number, enabled: boolean) => post<TamperHook>(`/traffic/hooks/${id}/toggle`, { enabled }),
-  trafficHookVersions: (id: number) => get<unknown>(`/traffic/hooks/${id}/versions`).then((r) => ({ versions: unwrapList<TamperHookVersion>(r, "versions") })),
-  rollbackTrafficHook: (id: number, version: number) => post<TamperHook>(`/traffic/hooks/${id}/rollback`, { version, version_id: version }),
+  trafficHookVersions: (id: number) =>
+    get<unknown>(`/traffic/hooks/${id}/versions`).then((r) => ({
+      versions: unwrapList<TamperHookVersion>(r, "versions"),
+    })),
+  rollbackTrafficHook: (id: number, version: number) =>
+    post<TamperHook>(`/traffic/hooks/${id}/rollback`, { version, version_id: version }),
   dryRunTrafficHook: (body: TamperDryRunRequest) => post<TamperDryRunResult>(`/traffic/hooks/dry-run`, body),
+
+  // ---- capture-proxy upstream proxy pool ----
+  proxyPool: () => get<unknown>(`/proxy-pool`).then((r) => unwrapList<ProxyPoolEntry>(r, "entries")),
+  createProxyPoolEntry: (body: ProxyPoolEntryInput) => post<ProxyPoolEntry>(`/proxy-pool`, body),
+  updateProxyPoolEntry: (id: number, body: Partial<ProxyPoolEntryInput>) =>
+    patch<ProxyPoolEntry>(`/proxy-pool/${id}`, body),
+  deleteProxyPoolEntry: (id: number) => del<void>(`/proxy-pool/${id}`),
+  activateProxyPoolEntry: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
 
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
@@ -1388,7 +1419,8 @@ export const api = {
   // The pool chain's actual order + each profile's breaker state.
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
   // Clear the breaker so the next call retries this profile immediately; no id = clear all.
-  resetLLMPool: (id?: string) => post<LLMPoolStatus>("/llm/pool/reset", { id: id ? Number(id) : 0, profile_id: id ? Number(id) : undefined }),
+  resetLLMPool: (id?: string) =>
+    post<LLMPoolStatus>("/llm/pool/reset", { id: id ? Number(id) : 0, profile_id: id ? Number(id) : undefined }),
   // Global retry policy (count + interval for each of the five layers). All zeros = built-in defaults everywhere.
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
@@ -1516,7 +1548,8 @@ export const api = {
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<unknown>(`/mcp/${id}/tools`).then((r) => unwrapList<MCPTool>(r, "tools")),
-  refreshMcpServer: (id: number) => post<unknown>(`/mcp/${id}/refresh`, {}).then((r) => unwrapList<MCPTool>(r, "tools")),
+  refreshMcpServer: (id: number) =>
+    post<unknown>(`/mcp/${id}/refresh`, {}).then((r) => unwrapList<MCPTool>(r, "tools")),
 
   // ---- asset sync (ScopeSentry data source) ----
   ssStatus: () =>
@@ -1587,6 +1620,8 @@ export const api = {
     get<unknown>(`/skills/${name}/usage?limit=${limit}`).then((r) => unwrapList<SkillCall>(r, "calls")),
   missingSkills: (limit = 20) =>
     get<unknown>(`/skills/missing?limit=${limit}`).then((r) => unwrapList<MissingSkill>(r, "missing")),
+  // Skills agents tried to load but did not find, per agent and category (server caps the list at 100, most misses first).
+  skillGaps: () => get<unknown>(`/skill-gaps`).then((r) => unwrapList<SkillGap>(r, "gaps")),
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>
@@ -1608,7 +1643,8 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- asset intercept rules (asset interception: global blocklist) ----
-  assetInterceptRules: () => get<unknown>("/asset-intercept/rules").then((r) => unwrapList<AssetInterceptRule>(r, "rules")),
+  assetInterceptRules: () =>
+    get<unknown>("/asset-intercept/rules").then((r) => unwrapList<AssetInterceptRule>(r, "rules")),
   createAssetInterceptRule: (rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
     post<AssetInterceptRule>("/asset-intercept/rules", rule),
   updateAssetInterceptRule: (id: number, rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
@@ -1713,6 +1749,11 @@ export const api = {
   },
   llmRecordDetail: (id: number) => get<LLMRecordDetail>(`/llm/records/${id}`),
   llmTasks: () => get<unknown>(`/llm/records/tasks`).then((r) => ({ tasks: unwrapList<LLMTask>(r, "tasks") })),
+  // Context-size and cache statistics per worker/model and for the heaviest tasks; `task` narrows both to one task.
+  llmContextSummary: (task?: string) =>
+    get<Partial<LLMContextSummary> | null>(`/llm/context/summary${tq(task)}`).then(
+      (r): LLMContextSummary => ({ by_worker_model: arr(r?.by_worker_model), top_tasks: arr(r?.top_tasks) }),
+    ),
   llmRecordsDeleteTask: (task: string) => del<{ deleted: number }>(`/llm/records?task=${encodeURIComponent(task)}`),
   // Token usage of this task aggregated per model (from the always-on llm_usage metering
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
@@ -1768,11 +1809,13 @@ export const api = {
     return r.text();
   },
   safetyLabScenarios: () =>
-    get<{ version: string; count: number; scenarios: SafetyScenario[] }>("/security/safety-lab/scenarios").then((r) => ({
-      version: r.version ?? "1.0.0",
-      count: r.count ?? arr(r.scenarios).length,
-      scenarios: arr(r.scenarios),
-    })),
+    get<{ version: string; count: number; scenarios: SafetyScenario[] }>("/security/safety-lab/scenarios").then(
+      (r) => ({
+        version: r.version ?? "1.0.0",
+        count: r.count ?? arr(r.scenarios).length,
+        scenarios: arr(r.scenarios),
+      }),
+    ),
   runSafetyLab: (scenarioIds: string[] = []) =>
     post<SafetyLabReport>("/security/safety-lab/run", { scenario_ids: scenarioIds }),
 };

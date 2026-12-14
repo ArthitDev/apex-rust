@@ -21,7 +21,16 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
+  LLMContextGroupStat,
+  LLMContextSectionShares,
+  LLMContextSummary,
+  LLMContextTaskStat,
+  LLMRecordItem,
+  ProxyPoolEntry,
   ScopeRow,
+  SkillGap,
+  TargetExemption,
+  TargetExemptionChange,
   Task,
   TaskArchive,
   TaskAssetMutation,
@@ -245,6 +254,53 @@ type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
 let mockActiveTask = D.ACTIVE_TASK;
+
+// Demo state for the proxy pool, skill gaps and target-gate exemption endpoints.
+const mockProxyPool: ProxyPoolEntry[] = [
+  {
+    id: 1,
+    label: "EU residential",
+    address: "http://proxy-eu.example.test:3128",
+    enabled: true,
+    active: true,
+    egress_ip: "203.0.113.24",
+    last_check_at: "2026-11-03T02:00:00Z",
+    last_check_ok: true,
+    created_at: "2026-10-20T08:00:00Z",
+    updated_at: "2026-11-03T02:00:00Z",
+  },
+  {
+    id: 2,
+    label: "Backup SOCKS",
+    address: "socks5://proxy-backup.example.test:1080",
+    enabled: false,
+    active: false,
+    egress_ip: null,
+    last_check_at: null,
+    last_check_ok: null,
+    created_at: "2026-10-22T09:30:00Z",
+    updated_at: "2026-10-22T09:30:00Z",
+  },
+];
+let nextMockProxyPoolID = mockProxyPool.length + 1;
+
+const mockSkillGaps: SkillGap[] = [
+  { skill: "graphql-introspection", agent_key: "recon", category_id: 1, misses: 14, hits: 0, last_seen: 1793671800 },
+  { skill: "jwt-attacks", agent_key: "exploit", category_id: 2, misses: 6, hits: 3, last_seen: 1793585400 },
+  { skill: "cloud-metadata-ssrf", agent_key: "exploit", category_id: 2, misses: 2, hits: 0, last_seen: 1793499000 },
+];
+
+let mockTargetExemptions: TargetExemption[] = [{ host: "staging.example.test", port: 443, note: "Pre-production" }];
+const mockTargetExemptionLog: TargetExemptionChange[] = [
+  {
+    id: 1,
+    changed_at: "2026-11-02T10:15:00Z",
+    changed_by: "admin",
+    before: null,
+    after: structuredClone(mockTargetExemptions),
+    digest: "",
+  },
+];
 
 function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
@@ -1020,6 +1076,78 @@ function normalizedTemplateName(value: unknown): string {
     .join(" ");
 }
 
+const MOCK_CONTEXT_SHARES: LLMContextSectionShares = {
+  system_static: 0.18,
+  system_dynamic: 0.07,
+  tools: 0.22,
+  messages_user: 0.1,
+  messages_assistant: 0.13,
+  messages_other: 0.3,
+  tool_result_subset: 0.24,
+};
+
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+}
+
+// Aggregates the mock LLM records the way the backend aggregates llm_context rows.
+function mockLLMContextSummary(records: LLMRecordItem[], task?: string): LLMContextSummary {
+  const rows = task ? records.filter((r) => r.task_id === task) : records;
+  const groups = new Map<string, LLMRecordItem[]>();
+  const tasks = new Map<string, LLMRecordItem[]>();
+  for (const r of rows) {
+    const key = JSON.stringify([r.worker || "(unknown)", r.model || "(unknown)"]);
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+    if (r.task_id) tasks.set(r.task_id, [...(tasks.get(r.task_id) ?? []), r]);
+  }
+  const sum = (items: LLMRecordItem[], pick: (r: LLMRecordItem) => number) => items.reduce((n, r) => n + pick(r), 0);
+  const ratio = (items: LLMRecordItem[]) => {
+    const input = sum(items, (r) => r.input_tokens);
+    return input > 0 ? sum(items, (r) => r.cache_read) / input : 0;
+  };
+  const by_worker_model: LLMContextGroupStat[] = [...groups.entries()]
+    .map(([key, items]) => {
+      const [worker, model] = JSON.parse(key) as [string, string];
+      const inputs = items.map((r) => r.input_tokens).sort((a, b) => a - b);
+      return {
+        worker,
+        model,
+        calls: items.length,
+        input_tokens_total: sum(items, (r) => r.input_tokens),
+        output_tokens_total: sum(items, (r) => r.output_tokens),
+        cache_read_total: sum(items, (r) => r.cache_read),
+        cache_write_total: sum(items, (r) => r.cache_write),
+        cache_read_ratio: ratio(items),
+        input_p50: percentile(inputs, 0.5),
+        input_p90: percentile(inputs, 0.9),
+        input_p99: percentile(inputs, 0.99),
+        input_max: inputs.at(-1) ?? 0,
+        avg_tool_count: 24,
+        avg_message_count: 18,
+        avg_last_message_bytes: 2048,
+        shares: MOCK_CONTEXT_SHARES,
+      };
+    })
+    .sort((a, b) => b.input_tokens_total - a.input_tokens_total);
+  const top_tasks: LLMContextTaskStat[] = [...tasks.entries()]
+    .map(([task_id, items]) => {
+      const inputs = items.map((r) => r.input_tokens).sort((a, b) => a - b);
+      return {
+        task_id,
+        calls: items.length,
+        input_tokens_total: sum(items, (r) => r.input_tokens),
+        cache_read_total: sum(items, (r) => r.cache_read),
+        cache_read_ratio: ratio(items),
+        input_p90: percentile(inputs, 0.9),
+        input_max: inputs.at(-1) ?? 0,
+        shares: MOCK_CONTEXT_SHARES,
+      };
+    })
+    .sort((a, b) => b.input_tokens_total - a.input_tokens_total);
+  return { by_worker_model, top_tasks };
+}
+
 function parseBody(body?: BodyInit | null): Record<string, unknown> {
   if (typeof body !== "string") return {};
   try {
@@ -1095,6 +1223,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
+  if (path === "/target-gate/exemptions" && m === "GET") return { exemptions: mockTargetExemptions };
+  if (path === "/target-gate/exemptions" && m === "PUT") {
+    const before = mockTargetExemptions;
+    const next = Array.isArray(b.exemptions) ? (b.exemptions as TargetExemption[]) : [];
+    mockTargetExemptions = structuredClone(next);
+    mockTargetExemptionLog.unshift({
+      id: (mockTargetExemptionLog[0]?.id ?? 0) + 1,
+      changed_at: new Date().toISOString(),
+      changed_by: "admin",
+      before,
+      after: structuredClone(next),
+      digest: "",
+    });
+    return { exemptions: mockTargetExemptions };
+  }
+  if (path === "/target-gate/exemptions/history" && m === "GET") {
+    return mockTargetExemptionLog.slice(0, Math.max(1, Number(q.get("limit")) || 50));
+  }
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
@@ -2368,6 +2514,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "llm" && seg[1] === "records" && seg.length === 3 && m === "GET") {
     return D.llmRecordDetail(Number(seg[2]), mockLLMRecords);
   }
+  if (path === "/llm/context/summary" && m === "GET") return mockLLMContextSummary(mockLLMRecords, task);
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
   if (path === "/llm/test")
@@ -2503,6 +2650,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── skills ──
   if (path === "/skills" && m === "GET") return { skills: D.skills };
   if (path === "/skills/missing") return { missing: D.missingSkills };
+  if (path === "/skill-gaps" && m === "GET") return mockSkillGaps;
   if (seg[0] === "skills" && seg[2] === "usage") return { calls: D.skillCalls };
   if (path === "/skills" && m === "POST") return { name: String(b.name ?? "new-skill") };
   if (seg[0] === "skills" && seg[2] === "files" && seg.length === 3) return { files: ["SKILL.md"] };
@@ -2596,6 +2744,49 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       cache_write_tokens: 0,
       daily: [],
     };
+
+  // ── proxy pool: one entry is active at a time, and only an enabled entry can be activated ──
+  if (path === "/proxy-pool" && m === "GET") return mockProxyPool;
+  if (path === "/proxy-pool" && m === "POST") {
+    const label = String(b.label ?? "").trim();
+    const address = String(b.address ?? "").trim();
+    if (!label || !address) throw new Error("label and address are required");
+    const now = new Date().toISOString();
+    const entry: ProxyPoolEntry = {
+      id: nextMockProxyPoolID++,
+      label,
+      address,
+      enabled: b.enabled !== false,
+      active: false,
+      egress_ip: null,
+      last_check_at: null,
+      last_check_ok: null,
+      created_at: now,
+      updated_at: now,
+    };
+    mockProxyPool.push(entry);
+    return entry;
+  }
+  if (seg[0] === "proxy-pool" && seg.length >= 2) {
+    const entry = mockProxyPool.find((e) => e.id === Number(seg[1]));
+    if (!entry) throw new Error("proxy pool entry not found");
+    if (seg.length === 3 && seg[2] === "activate" && m === "POST") {
+      if (!entry.enabled) throw new Error("proxy pool entry is disabled");
+      for (const e of mockProxyPool) e.active = e === entry;
+      return entry;
+    }
+    if (seg.length === 2 && m === "PATCH") {
+      if (typeof b.label === "string") entry.label = b.label;
+      if (typeof b.address === "string") entry.address = b.address;
+      if (typeof b.enabled === "boolean") entry.enabled = b.enabled;
+      entry.updated_at = new Date().toISOString();
+      return entry;
+    }
+    if (seg.length === 2 && m === "DELETE") {
+      mockProxyPool.splice(mockProxyPool.indexOf(entry), 1);
+      return undefined;
+    }
+  }
 
   // ── Side questions (/btw): no side-question sessions in the demo ──
   // Must match explicitly: a path ending in s is treated as a collection by the read fallback below and returns [], leaving items undefined.

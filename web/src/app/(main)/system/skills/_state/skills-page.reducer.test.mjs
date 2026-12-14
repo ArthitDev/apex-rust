@@ -1,4 +1,4 @@
-import { initialSkillsPageState, skillsPageReducer } from "./skills-page.reducer.ts";
+import { initialSkillsPageState, skillsPageReducer, sortSkillGaps } from "./skills-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -50,4 +50,28 @@ test("file editor tracks dirty across edit, load and save", () => {
     loading: false,
     dirty: false,
   });
+});
+
+test("skill gaps start unloaded and a load replaces them without touching the rest of the library", () => {
+  assert.equal(initialSkillsPageState.library.gaps, null);
+  const gaps = [{ skill: "jwt", agent_key: "a", category_id: 0, misses: 1, hits: 0, last_seen: 1 }];
+  const loaded = reduce([{ type: "libraryChanged", patch: { gaps, gapsError: "" } }]);
+  assert.equal(loaded.library.gaps, gaps);
+  assert.deepEqual(loaded.library.skills, []);
+  const failed = skillsPageReducer(loaded, { type: "libraryChanged", patch: { gapsError: "boom" } });
+  assert.equal(failed.library.gapsError, "boom");
+  assert.equal(failed.library.gaps, gaps);
+});
+
+test("sortSkillGaps orders by misses, then recency, then name, without mutating the input", () => {
+  const row = (skill, misses, last_seen) => ({ skill, agent_key: "a", category_id: 0, misses, hits: 0, last_seen });
+  const input = [row("b", 2, 10), row("a", 2, 10), row("c", 9, 1), row("d", 2, 50)];
+  assert.deepEqual(
+    sortSkillGaps(input).map((g) => g.skill),
+    ["c", "d", "a", "b"],
+  );
+  assert.deepEqual(
+    input.map((g) => g.skill),
+    ["b", "a", "c", "d"],
+  );
 });

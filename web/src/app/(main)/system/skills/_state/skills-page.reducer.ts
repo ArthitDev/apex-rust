@@ -7,7 +7,7 @@ import {
 } from "@/lib/reducers/request";
 import { type SelectionAction, selectionReducer } from "@/lib/reducers/selection";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Agent, MCPServer, MissingSkill, SkillCall, SkillItem } from "@/lib/types";
+import type { Agent, MCPServer, MissingSkill, SkillCall, SkillGap, SkillItem } from "@/lib/types";
 
 /** A skill (detail panel, `path: null`) or one of its files (editor). */
 export type Selected = { skill: string; path: null } | { skill: string; path: string };
@@ -30,8 +30,17 @@ export type SkillsLibrary = {
   mcpOptions: MCPServer[];
   /** Skills invoked by name that do not exist (wanted but absent). */
   missing: MissingSkill[];
+  /** Skills agents tried to load but did not find (GET /skill-gaps); null until the first load settles. */
+  gaps: SkillGap[] | null;
+  /** Last load error of the gaps panel; empty when the load worked. */
+  gapsError: string;
   visibility: Record<string, string[]>;
 };
+
+/** Most-missed first; ties go to the most recent miss, then the name, so the order is stable. */
+export function sortSkillGaps(gaps: readonly SkillGap[]): SkillGap[] {
+  return [...gaps].sort((a, b) => b.misses - a.misses || b.last_seen - a.last_seen || a.skill.localeCompare(b.skill));
+}
 
 export type SkillFileEditor = {
   content: string;
@@ -121,7 +130,7 @@ const EMPTY_NEW_SKILL_FORM: NewSkillForm = {
 };
 
 export const initialSkillsPageState: SkillsPageState = {
-  library: { skills: [], agents: [], mcpOptions: [], missing: [], visibility: {} },
+  library: { skills: [], agents: [], mcpOptions: [], missing: [], gaps: null, gapsError: "", visibility: {} },
   expanded: new Set(),
   selected: null,
   editor: { content: "", loading: false, dirty: false },

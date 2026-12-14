@@ -118,6 +118,28 @@ test("French browser tags, fallback languages and blocked storage", () => {
   assert.equal(load({ languages: [], language: "fr-FR" }).api.locale, "en");
 });
 
+test("saved Thai preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "th", languages: ["tr-TR"] });
+  assert.equal(api.locale, "th");
+  assert.equal(api.intlLocale, "th-TH");
+  assert.equal(document.documentElement.lang, "th");
+  assert.equal(api.t("Language"), "ภาษา");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 งาน");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "งาน #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("Thai browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["th", "th-TH", "TH-th"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "th");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "th-TH"] }).api.locale, "th");
+  assert.equal(load({ blocked: true, languages: ["th-TH"] }).api.locale, "th");
+  assert.equal(load({ languages: null, language: "th-TH" }).api.locale, "th");
+  assert.equal(load({ languages: [], language: "th-TH" }).api.locale, "en");
+});
+
 test("existing English and Turkish preferences and formatting are preserved", () => {
   const english = load({ saved: "en", languages: ["zh-CN"] }).api;
   const turkish = load({ saved: "tr", languages: ["zh-CN"] }).api;
@@ -152,5 +174,12 @@ test("switching to French persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("fr");
   assert.deepEqual(state.writes, [["apex.locale", "fr"]]);
+  assert.equal(state.reloads(), 1);
+});
+
+test("switching to Thai persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("th");
+  assert.deepEqual(state.writes, [["apex.locale", "th"]]);
   assert.equal(state.reloads(), 1);
 });

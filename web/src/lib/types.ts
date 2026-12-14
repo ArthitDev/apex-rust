@@ -1401,6 +1401,17 @@ export interface MissingSkill {
   last_used?: string;
 }
 
+// SkillGap is one row of GET /skill-gaps: a skill an agent tried to load that was not found,
+// per agent and task category. last_seen is a unix timestamp in seconds.
+export interface SkillGap {
+  skill: string;
+  agent_key: string;
+  category_id: number;
+  misses: number;
+  hits: number;
+  last_seen: number;
+}
+
 // ---- Tools (built-in tool catalog) ----
 // key + handler live in Go; only these fields are page-editable. system tools lock
 // the key and the parameter *structure* (name/type/required) — the per-param
@@ -1676,6 +1687,54 @@ export interface LLMTask {
   count: number;
 }
 
+// Share of the input tokens attributed to each context section (fractions, 0..1).
+export interface LLMContextSectionShares {
+  system_static: number;
+  system_dynamic: number;
+  tools: number;
+  messages_user: number;
+  messages_assistant: number;
+  messages_other: number;
+  // A subset of the message sections, not an additional slice.
+  tool_result_subset: number;
+}
+
+export interface LLMContextGroupStat {
+  worker: string;
+  model: string;
+  calls: number;
+  input_tokens_total: number;
+  output_tokens_total: number;
+  cache_read_total: number;
+  cache_write_total: number;
+  cache_read_ratio: number;
+  input_p50: number;
+  input_p90: number;
+  input_p99: number;
+  input_max: number;
+  avg_tool_count: number;
+  avg_message_count: number;
+  avg_last_message_bytes: number;
+  shares: LLMContextSectionShares;
+}
+
+export interface LLMContextTaskStat {
+  task_id: string;
+  calls: number;
+  input_tokens_total: number;
+  cache_read_total: number;
+  cache_read_ratio: number;
+  input_p90: number;
+  input_max: number;
+  shares: LLMContextSectionShares;
+}
+
+// GET /llm/context/summary: per worker/model groups plus the heaviest tasks. With ?task= both are filtered to that task.
+export interface LLMContextSummary {
+  by_worker_model: LLMContextGroupStat[];
+  top_tasks: LLMContextTaskStat[];
+}
+
 // The exact JSON sent to the review model, retained for all model verdicts.
 export interface InterceptReviewInput {
   version: number;
@@ -1848,6 +1907,47 @@ export interface TamperHook {
   updated_at: string;
   load_error?: string;
   last_error?: TamperHookLastError | null;
+}
+
+// One entry of the capture-proxy upstream pool. `active` marks the entry the capture proxy currently uses.
+export interface ProxyPoolEntry {
+  id: number;
+  label: string;
+  address: string;
+  enabled: boolean;
+  active: boolean;
+  egress_ip: string | null;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProxyPoolEntryInput {
+  label: string;
+  address: string;
+  enabled: boolean;
+}
+
+// A target the target gate lets through without approval. Matches the exact host + port pair.
+export interface TargetExemption {
+  host: string;
+  port: number;
+  note?: string;
+}
+
+export interface TargetExemptionsResp {
+  exemptions: TargetExemption[];
+}
+
+// One audited replacement of the exemption list. `before` is null for the first write.
+export interface TargetExemptionChange {
+  id: number;
+  changed_at: string;
+  changed_by: string;
+  before: TargetExemption[] | null;
+  after: TargetExemption[];
+  digest: string;
 }
 
 export interface TamperHooksListResp {
