@@ -41,21 +41,29 @@ function methodOf(row: SurfaceRow): string {
 }
 
 function routeOf(row: SurfaceRow): string {
-  return text(row.route_pattern) || text(row.normalized_template) || text(row.route) || text(row.path) || text(row.url);
+  return (
+    text(row.route_pattern) ||
+    text(row.normalized_template) ||
+    text(row.url_template) ||
+    text(row.route) ||
+    text(row.path) ||
+    text(row.url)
+  );
 }
 
 function fileLineOf(row: SurfaceRow): string {
   const file = text(row.file_path);
   if (!file) return "";
-  return typeof row.line_number === "number" ? `${file}:${row.line_number}` : file;
+  return typeof row.line_number === "number" && row.line_number > 0 ? `${file}:${row.line_number}` : file;
 }
 
 function hitCountOf(row: SurfaceRow): number {
-  return typeof row.hit_count === "number" && Number.isFinite(row.hit_count) ? row.hit_count : 0;
+  const count = row.hit_count ?? row.count;
+  return typeof count === "number" && Number.isFinite(count) ? count : 0;
 }
 
 function statusesOf(row: SurfaceRow): number[] {
-  const v = row.status_codes ?? row.status;
+  const v = row.status_codes ?? row.statuses ?? row.status;
   if (Array.isArray(v)) {
     return v.map((n) => (typeof n === "number" ? n : Number(n))).filter((n) => Number.isFinite(n));
   }
@@ -64,7 +72,7 @@ function statusesOf(row: SurfaceRow): number[] {
 }
 
 function rowKey(row: SurfaceRow, index: number): string {
-  return row.id != null ? String(row.id) : `${index}-${routeOf(row)}-${methodOf(row)}`;
+  return row.id != null && row.id !== 0 ? String(row.id) : `${index}-${routeOf(row)}-${methodOf(row)}`;
 }
 
 function MethodCell({ row }: { row: SurfaceRow }) {
@@ -251,13 +259,19 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
   const [appliedHost, setAppliedHost] = React.useState("");
   const [reloadNonce, setReloadNonce] = React.useState(0);
   const [diff, setDiff] = React.useState<SourceSurfaceDiff | null>(null);
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState<FilterTab>("matched");
   const [importOpen, setImportOpen] = React.useState(false);
 
   const load = React.useCallback(
     async (hostFilter: string) => {
+      if (!hostFilter.trim()) {
+        setLoading(false);
+        setError(null);
+        setDiff(null);
+        return;
+      }
       setLoading(true);
       setError(null);
       try {
@@ -279,15 +293,37 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
   }, [load, appliedHost, reloadNonce]);
 
   const refresh = React.useCallback(() => {
-    setAppliedHost(host.trim());
-    reload();
+    const trimmed = host.trim();
+    setAppliedHost(trimmed);
+    if (trimmed) {
+      reload();
+    }
   }, [host, reload]);
 
+  const hasHost = appliedHost.trim() !== "";
   const matched = diff?.matched ?? [];
   const codeOnly = diff?.code_only ?? [];
   const trafficOnly = diff?.traffic_only ?? [];
   const coverage = diff?.coverage_percent ?? 0;
   const isEmpty = matched.length === 0 && codeOnly.length === 0 && trafficOnly.length === 0;
+  let statusNotice: React.ReactNode = null;
+  if (!hasHost) {
+    statusNotice = (
+      <Alert className="py-2">
+        <AlertDescription className="text-xs">
+          {t("Enter a host above and press Enter or Refresh to correlate source routes with live traffic.")}
+        </AlertDescription>
+      </Alert>
+    );
+  } else if (!loading && diff && isEmpty) {
+    statusNotice = (
+      <Alert className="py-2">
+        <AlertDescription className="text-xs">
+          {t("No source routes ingested yet. Import source routes, then capture live traffic to correlate.")}
+        </AlertDescription>
+      </Alert>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -295,7 +331,7 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-64">
           <Input
-            placeholder={t("Filter by host…")}
+            placeholder={t("Target host (e.g. api.example.com)")}
             value={host}
             onChange={(e) => setHost(e.target.value)}
             onKeyDown={(e) => {
@@ -304,7 +340,13 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
             className="h-8"
           />
         </div>
-        <Button variant="outline" size="sm" className="h-8" onClick={refresh} disabled={loading}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8"
+          onClick={refresh}
+          disabled={loading || (!host.trim() && !hasHost)}
+        >
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           {t("Refresh")}
         </Button>
@@ -346,13 +388,7 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
         <Progress value={coverage} aria-label={t("Code-to-Traffic Coverage")} />
       </Card>
 
-      {!loading && diff && isEmpty ? (
-        <Alert className="py-2">
-          <AlertDescription className="text-xs">
-            {t("No source routes ingested yet. Import source routes, then capture live traffic to correlate.")}
-          </AlertDescription>
-        </Alert>
-      ) : null}
+      {statusNotice}
 
       {/* Filter tabs */}
       <Tabs value={tab} onValueChange={(v) => setTab(v as FilterTab)} className="flex min-h-0 flex-col gap-3">
@@ -390,7 +426,7 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
                   loading={loading && !diff}
                   empty={matched.length === 0}
                   colSpan={6}
-                  emptyText={t("No matched endpoints.")}
+                  emptyText={hasHost ? t("No matched endpoints.") : t("Enter a host to view correlation results.")}
                 >
                   {matched.map((row, i) => (
                     <TableRow key={rowKey(row, i)}>
@@ -434,7 +470,7 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
                   loading={loading && !diff}
                   empty={codeOnly.length === 0}
                   colSpan={5}
-                  emptyText={t("No code-only endpoints.")}
+                  emptyText={hasHost ? t("No code-only endpoints.") : t("Enter a host to view correlation results.")}
                 >
                   {codeOnly.map((row, i) => (
                     <TableRow key={rowKey(row, i)}>
@@ -483,7 +519,7 @@ export function SourceSurfaceDiffPanel({ taskId }: { taskId: string }) {
                   loading={loading && !diff}
                   empty={trafficOnly.length === 0}
                   colSpan={5}
-                  emptyText={t("No traffic-only endpoints.")}
+                  emptyText={hasHost ? t("No traffic-only endpoints.") : t("Enter a host to view correlation results.")}
                 >
                   {trafficOnly.map((row, i) => (
                     <TableRow key={rowKey(row, i)}>

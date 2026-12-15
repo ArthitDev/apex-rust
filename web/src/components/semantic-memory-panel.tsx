@@ -154,7 +154,7 @@ export function SemanticMemoryPanel({ defaultExcludeTaskId = "", className }: Se
   });
 
   const [hits, setHits] = React.useState<SemanticMemoryHit[]>([]);
-  const [searchLoading, setSearchLoading] = React.useState(true);
+  const [searchLoading, setSearchLoading] = React.useState(false);
   const [searchError, setSearchError] = React.useState("");
   const [expandedIds, setExpandedIds] = React.useState<Set<string>>(() => new Set());
 
@@ -189,6 +189,15 @@ export function SemanticMemoryPanel({ defaultExcludeTaskId = "", className }: Se
 
   const runSearch = React.useCallback(async (filters: SearchFilters) => {
     searchAbortRef.current?.abort();
+    const q = filters.q.trim();
+    if (!q) {
+      searchAbortRef.current = null;
+      setHits([]);
+      setSearchError("");
+      setSearchLoading(false);
+      return;
+    }
+
     const ctl = new AbortController();
     searchAbortRef.current = ctl;
 
@@ -197,7 +206,7 @@ export function SemanticMemoryPanel({ defaultExcludeTaskId = "", className }: Se
     try {
       const results = await memoryApi.search(
         {
-          q: filters.q,
+          q,
           entry_kind: filters.entryKind,
           tech_stack: filters.techStack,
           exclude_task_id: filters.excludeTaskId,
@@ -496,20 +505,17 @@ export function SemanticMemoryPanel({ defaultExcludeTaskId = "", className }: Se
         <Skeleton className="h-28 w-full rounded-xl" />
       </div>
     );
-  } else if (hits.length === 0) {
+  } else if (!appliedFilters.q) {
+    const emptyIndex = stats !== null && stats.total_entries === 0;
     resultsSection = (
       <Empty className="border bg-card/40 py-12">
         <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <DatabaseIcon />
-          </EmptyMedia>
-          <EmptyTitle>
-            {hasActiveFilters ? t("No matching memories") : t("No semantic memories indexed yet")}
-          </EmptyTitle>
+          <EmptyMedia variant="icon">{emptyIndex ? <DatabaseIcon /> : <SearchIcon />}</EmptyMedia>
+          <EmptyTitle>{emptyIndex ? t("No semantic memories indexed yet") : t("Search semantic memory")}</EmptyTitle>
           <EmptyDescription>
-            {hasActiveFilters
-              ? t("Try broadening your search query or clearing active filters.")
-              : t("Index a completed or active task to populate cross-task semantic memory.")}
+            {emptyIndex
+              ? t("Index a completed or active task to populate cross-task semantic memory.")
+              : t("Enter a search query above to find matching lessons, findings, and techniques.")}
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
@@ -523,6 +529,23 @@ export function SemanticMemoryPanel({ defaultExcludeTaskId = "", className }: Se
               {t("Index Task")}
             </Button>
           )}
+        </EmptyContent>
+      </Empty>
+    );
+  } else if (hits.length === 0) {
+    resultsSection = (
+      <Empty className="border bg-card/40 py-12">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <DatabaseIcon />
+          </EmptyMedia>
+          <EmptyTitle>{t("No matching memories")}</EmptyTitle>
+          <EmptyDescription>{t("Try broadening your search query or clearing active filters.")}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="outline" size="sm" onClick={handleResetFilters}>
+            {t("Clear filters")}
+          </Button>
         </EmptyContent>
       </Empty>
     );

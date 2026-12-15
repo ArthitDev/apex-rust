@@ -113,6 +113,13 @@ function firstNonEmptyString(...candidates: unknown[]): string {
   return "";
 }
 
+function firstString(...candidates: unknown[]): string {
+  for (const c of candidates) {
+    if (typeof c === "string") return c;
+  }
+  return "";
+}
+
 export function normalizeMemoryHit(raw: unknown): SemanticMemoryHit {
   if (!isRecord(raw)) {
     return {
@@ -131,24 +138,26 @@ export function normalizeMemoryHit(raw: unknown): SemanticMemoryHit {
       created_at: "",
     };
   }
+  const entry = isRecord(raw.entry) ? raw.entry : raw;
   let sourceTaskId = "";
-  if (raw.source_task_id != null) sourceTaskId = String(raw.source_task_id);
-  else if (raw.task_id != null) sourceTaskId = String(raw.task_id);
-  const entryKind = firstNonEmptyString(raw.entry_kind, raw.kind) || "unknown";
+  const rawTaskId = entry.source_task_id ?? entry.task_id ?? raw.source_task_id ?? raw.task_id;
+  if (rawTaskId != null) sourceTaskId = String(rawTaskId);
+  const entryKind = firstNonEmptyString(entry.entry_kind, entry.kind, raw.entry_kind, raw.kind) || "unknown";
+  const rawId = entry.id ?? raw.id;
   return {
-    id: raw.id != null ? String(raw.id) : "",
+    id: rawId != null ? String(rawId) : "",
     source_task_id: sourceTaskId,
     entry_kind: entryKind,
-    title: typeof raw.title === "string" ? raw.title : "",
-    content: typeof raw.content === "string" ? raw.content : "",
-    tags: normalizeStringArray(raw.tags),
-    tech_stack: normalizeStringArray(raw.tech_stack),
-    confidence: toFiniteNumberOrNull(raw.confidence),
-    score: toFiniteNumberOrNull(raw.score),
-    vector_score: toFiniteNumberOrNull(raw.vector_score),
-    lexical_score: toFiniteNumberOrNull(raw.lexical_score),
-    embedding_model: typeof raw.embedding_model === "string" ? raw.embedding_model : "",
-    created_at: normalizeCreatedAt(raw.created_at),
+    title: firstString(entry.title, raw.title),
+    content: firstString(entry.content, raw.content),
+    tags: normalizeStringArray(entry.tags ?? raw.tags),
+    tech_stack: normalizeStringArray(entry.tech_stack ?? raw.tech_stack),
+    confidence: toFiniteNumberOrNull(entry.confidence ?? raw.confidence),
+    score: toFiniteNumberOrNull(raw.score ?? entry.score),
+    vector_score: toFiniteNumberOrNull(raw.vector_score ?? entry.vector_score),
+    lexical_score: toFiniteNumberOrNull(raw.lexical_score ?? entry.lexical_score),
+    embedding_model: firstString(entry.embedding_model, raw.embedding_model),
+    created_at: normalizeCreatedAt(entry.created_at ?? raw.created_at),
   };
 }
 
@@ -220,7 +229,7 @@ export function normalizeMemoryStats(raw: unknown): SemanticMemoryStats {
     total_entries: totalEntries,
     by_kind: byKind,
     distinct_tasks: toNonNegativeInt(raw.distinct_tasks),
-    embedding_models: normalizeEmbeddingModels(raw.embedding_models),
+    embedding_models: normalizeEmbeddingModels(raw.distinct_embedding_models ?? raw.embedding_models),
   };
 }
 
