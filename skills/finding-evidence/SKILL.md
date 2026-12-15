@@ -6,7 +6,7 @@ description: "Invoke when recording, reporting, or verifying a vulnerability fin
 # Finding evidence (keep the receipts)
 
 APEX separates **facts** from **findings** and requires proof. Read
-`docs/vulnerability-traffic-evidence.md`. Use the standing finding-quality gates and the
+`docs/traffic/vulnerability-traffic-evidence.th.md`. Use the standing finding-quality gates and the
 **adversarial gate** in your system prompt; nothing here overrides scope/authorization, the
 `intercept`/`guard` approval layer, or target safety. A reported issue is **not** a confirmed
 vulnerability until proven.
@@ -45,7 +45,7 @@ vulnerability until proven.
   Pass current **`evidence_version`**; report version resets on evidence change
   (`report_evidence_version`); `ReportStale` → re-write. Set **PoE level** + **verification**
   honestly. `update_finding_report` is not `report_finding`; it does not create evidence.
-- **`docs/vulnerability-traffic-evidence.md`:** no fabricated evidence; `traffic_refs` reference
+- **`docs/traffic/vulnerability-traffic-evidence.th.md`:** no fabricated evidence; `traffic_refs` reference
   must point at complete captured traffic; rewritten-by-proxy provenance preserved; snapshot id =
   hash of exact bytes + metadata; fail on mismatch. **Rewritten requests are not target truth**;
   prefer target's recorded response.
@@ -57,7 +57,7 @@ vulnerability until proven.
   - **Fact:** `confidence=observed`, `provenance` verified `recorded_activity` or `operator_input`,
     `provenance_activity_id` matching recorded activity in this task; `target_response` insufficient;
     `operator_input` must quote recorded operator message verbatim; **fail closed**.
-  - **Finding:** not triage-excluded; **`db.VerifyFindingProofForNode`** requires **≥1
+  - **Finding:** not triage-excluded; **`DB::verify_finding_proof_for_node`** requires **≥1
     server-verified bound `traffic_ref` matching the finding's asset host** (`Traffic.ExchangeExists`);
     `asset_ids` required; recomputed from current bindings; error **fail closed**. Unbound finding
     stays recorded but cannot prove a goal. Non-HTTP goals via verified `tool_output` fact with
@@ -81,4 +81,4 @@ preserve original evidence/reports; verdict enum is `reproduced` / `fixed` / `in
 - **No fabrication.** No invented ids, quotes, CVEs, versions, impacts, or successful output.
   State uncertainty; `unverified` when you can't check; use `inconclusive` for uncertain retests.
 - **Scope.** Stay in authorized task scope; `third_party_intel` ≠ asset/scope; don't promote.
-- **`docs/vulnerability-traffic-evidence.md`, `docs/ARCHITECTURE.md`, `docs/SANDBOX.md`.**
+- **`docs/traffic/vulnerability-traffic-evidence.th.md`, `docs/architecture/ARCHITECTURE.th.md`, `docs/security/SANDBOX.th.md`.**

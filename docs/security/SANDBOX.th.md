@@ -15,7 +15,7 @@ Sandbox overlay แยกส่วน **Panel** ที่มีสิทธิ�
 
 ### เครื่องมือในโหมด `required` และ `apex-nmap`
 
-Worker image มี Bash, curl, DNS utilities, Git, jq, Nmap และ Python โดยคำสั่ง `nmap` บน PATH ของ Worker (`/usr/local/bin/nmap`) คือตัวชิม `apex-nmap` (`cmd/apex-nmap`) ที่ทำ TCP connect scan ผ่าน SOCKS5 (`ALL_PROXY`) ของ Task Egress Proxy เนื่องจาก Worker ไม่มี Default route และ stock `/usr/bin/nmap` ไม่สนใจ `ALL_PROXY`:
+Worker image มี Bash, curl, DNS utilities, Git, jq, Nmap และ Python โดยคำสั่ง `nmap` บน PATH ของ Worker (`/usr/local/bin/nmap`) คือตัวชิม `apex-nmap` (`crates/apex-nmap`) ที่ทำ TCP connect scan ผ่าน SOCKS5 (`ALL_PROXY`) ของ Task Egress Proxy เนื่องจาก Worker ไม่มี Default route และ stock `/usr/bin/nmap` ไม่สนใจ `ALL_PROXY`:
 - พอร์ตจะรายงานว่า `open` เฉพาะเมื่อ Proxy เชื่อมต่อสำเร็จเท่านั้น พอร์ตอื่นทั้งหมดจะรายงานว่า `inconclusive` (เพราะ Proxy ปฏิเสธทั้งพอร์ตที่ปิด ถูกกรอง และอยู่นอก Scope เหมือนกัน)
 - รองรับ `-sT -Pn -n -6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries --unprivileged` จำกัดสูงสุด 1,024 connections ต่อรอบ, 16 in-flight, 10 วินาทีต่อการเชื่อมต่อ และ 5 นาทีต่อรอบ ปฏิเสธโหมด Raw packet (`-sS`, `-sU`, `-O`, `-A`, `-sV`, `-sC`, `--script`)
 

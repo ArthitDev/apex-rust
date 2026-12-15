@@ -45,5 +45,5 @@ Image ของ Stdio MCP ที่สร้างเองจาก Target `run
 ```sh
 docker build -f deploy/docker/Dockerfile.mcp-rea --target runtime -t apex-mcp-runtime:test .
 docker build -f deploy/docker/Dockerfile.egress-proxy -t apex-egress-proxy:local .
-APEX_MCP_TEST_IMAGE=apex-mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
+cargo test -p apex-sandbox --test sandbox_tests test_docker_demux_and_mcp_helpers -- --nocapture
 ```

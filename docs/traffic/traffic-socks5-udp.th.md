@@ -19,7 +19,7 @@
 ## การบังคับใช้นโยบายต่อทุก Datagram (Fail-Closed)
 ก่อนส่งต่อ Client-to-server UDP datagram ทุกก้อน ระบบจะตรวจ:
 1. **Target gate (`ResolveUDP4` / `PinnedUDP4Resolver`):** ตรวจ Block rules และ `TargetScope` ทั้งก่อนและหลัง Resolve DNS IPv4
-2. **Egress governor (`egress.Do`):** บังคับใช้ Noise profile
+2. **Egress governor (`apex_egress::egress::do_governed`):** บังคับใช้ Noise profile
 3. หากไม่ผ่านด่านใดด่านหนึ่ง Datagram จะถูก **ดรอปทิ้งทันที** โดยไม่ส่งต่อและไม่บันทึก
 
 ## การจัดเก็บ Raw UDP (SQLite)

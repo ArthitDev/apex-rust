@@ -16,11 +16,11 @@ APEX มี **RFC 1928 SOCKS5 `CONNECT`** inbound listener แบบ Opt-in ใ�
 ## การบังคับใช้นโยบายก่อนเชื่อมต่อ
 
 ก่อนเปิด Socket ขาออก Listener จะผ่าน 2 ด่านเช่นเดียวกับเส้นทาง HTTP:
-1. **Egress governor (`egress.Do`):** บังคับใช้ Noise profile (หากรอเกิน `PaceTimeout` จะตอบกลับ SOCKS5 `0x02`)
-2. **Target gate (`intercept.PinnedDialer`):** ตรวจ Global asset block rules และ TargetScope pins/exemptions ทั้งก่อนและหลัง Resolve DNS (ถูกบล็อกตอบ `0x02`, DNS ล้มเหลวตอบ `0x04`)
+1. **Egress governor (`apex_egress::egress::do_governed`):** บังคับใช้ Noise profile (หากรอเกิน `PaceTimeout` จะตอบกลับ SOCKS5 `0x02`)
+2. **Target gate (`crates/apex-intercept/src/target_dial.rs`, `dial_target`):** ตรวจ Global asset block rules และ TargetScope pins/exemptions ทั้งก่อนและหลัง Resolve DNS (ถูกบล็อกตอบ `0x02`, DNS ล้มเหลวตอบ `0x04`)
 
 ## การจัดเก็บ Raw TCP (SQLite)
 
-ทุกการเชื่อมต่อที่จบลงจะเขียน 1 แถวลงตาราง `raw_tcp_streams` ใน SQLite (`traffic/traffic.go`) โดยไม่ยุ่งกับตาราง `exchanges`:
+ทุกการเชื่อมต่อที่จบลงจะเขียน 1 แถวลงตาราง `raw_tcp_streams` ใน SQLite (`crates/apex-traffic/src/raw_tcp.rs`) โดยไม่ยุ่งกับตาราง `exchanges`:
 - เก็บตัวอย่างข้อมูลสูงสุด `PreviewBytes` (`8 KiB`) แบบ Inline และส่วนที่เกิน (สูงสุด `MaxBytesPerDir` `4 MiB` ต่อทิศทาง) จะ Spill แบบ Atomic ลง `_blobs/sha256/` พร้อมอ้างอิงใน `blob_refs`
 - ขีดจำกัดการทำงาน: `MaxConcurrent = 64`, `IdleTimeout = 2m`, `HandshakeTimeout = 10s`, `DialTimeout = 30s`, `PaceTimeout = 30s`

@@ -19,9 +19,9 @@ PR นี้อัปเดตเฉพาะการออกแบบแล�
 
 | ข้อกำหนดเดิม | สถานะปัจจุบัน | หลักฐานและขอบเขตที่ยังเหลืออยู่ |
 | --- | --- | --- |
-| การรันคำสั่งแบบแยกส่วนและไม่มีการ fallback ไปที่ host แบบเงียบๆ | **Main: อิมพลีเมนต์ด้วย Docker แล้ว** | `agent/sandbox.go`, `server/sandbox.go`, `sandbox/docker.go` ค่าเริ่มต้นคือ `APEX_SANDBOX=required`; `off` จะลดระดับการแยกส่วนอย่างชัดเจน มีหนึ่ง worker container ต่อหนึ่งงาน ไม่ใช่ต่อหนึ่ง logical worker/run |
-| เครือข่ายประมวลผลส่วนตัวและการตรวจสอบขอบเขตก่อน dial สุดท้าย | **Main: อิมพลีเมนต์สำหรับเส้นทางที่ลงทะเบียนแล้ว** | `sandbox/policy.go`, `sandbox/proxy.go`, [docker-compose.yml](../../docker-compose.yml) มี internal network ต่อหนึ่งงาน และ domain/CIDR proxy; panel HTTP/WebFetch มีการตรวจสอบขอบเขตแยกต่างหาก นี่ยังไม่ใช่ policy gateway ทั้งหมดที่เสนอไว้ |
-| ขอบเขตของผู้ปฏิบัติงานไม่สามารถถูกขยายด้วยสินทรัพย์ที่ agent ค้นพบ | **Main: อิมพลีเมนต์พร้อมชุดทดสอบถดถอยแล้ว** | `server/sandbox.go`, `scope-drift tests`, `company-grant tests` ขอบเขตที่ผู้ปฏิบัติงานอนุมัติและ snapshot บริษัทที่อนุมัติ รวมถึงกฎ allow ของ task intercept จะเข้าสู่ขอบเขต egress การอนุมัติจาก target-gate เพียงอย่างเดียวไม่ขยาย task egress |
+| การรันคำสั่งแบบแยกส่วนและไม่มีการ fallback ไปที่ host แบบเงียบๆ | **Main: อิมพลีเมนต์ด้วย Docker แล้ว** | `crates/apex-agent/src/sandbox.rs`, `crates/apex-support/src/sandbox.rs`, `crates/apex-sandbox/src/docker.rs` ค่าเริ่มต้นคือ `APEX_SANDBOX=required`; `off` จะลดระดับการแยกส่วนอย่างชัดเจน มีหนึ่ง worker container ต่อหนึ่งงาน ไม่ใช่ต่อหนึ่ง logical worker/run |
+| เครือข่ายประมวลผลส่วนตัวและการตรวจสอบขอบเขตก่อน dial สุดท้าย | **Main: อิมพลีเมนต์สำหรับเส้นทางที่ลงทะเบียนแล้ว** | `crates/apex-sandbox/src/policy.rs`, `crates/apex-sandbox/src/proxy.rs`, [docker-compose.yml](../../docker-compose.yml) มี internal network ต่อหนึ่งงาน และ domain/CIDR proxy; panel HTTP/WebFetch มีการตรวจสอบขอบเขตแยกต่างหาก นี่ยังไม่ใช่ policy gateway ทั้งหมดที่เสนอไว้ |
+| ขอบเขตของผู้ปฏิบัติงานไม่สามารถถูกขยายด้วยสินทรัพย์ที่ agent ค้นพบ | **Main: อิมพลีเมนต์พร้อมชุดทดสอบถดถอยแล้ว** | `crates/apex-server/src/task_runtime.rs`, `scope-drift tests`, `company-grant tests` ขอบเขตที่ผู้ปฏิบัติงานอนุมัติและ snapshot บริษัทที่อนุมัติ รวมถึงกฎ allow ของ task intercept จะเข้าสู่ขอบเขต egress การอนุมัติจาก target-gate เพียงอย่างเดียวไม่ขยาย task egress |
 | การทำความสะอาดเมื่อล้มเหลว/หมดเวลา และการลบ | **Main: เสริมความแข็งแกร่งโดย #764 ที่รวมแล้ว** | [PR #764](https://github.com/dek1billiontoken/apex/pull/764), `exec cleanup tests`, `concurrency tests` การจบงานที่พิสูจน์ไม่ได้/timeout จะลบ worker ที่จับคู่ไว้; Delete จะลบ worker ก่อนลบเครือข่ายและเก็บสถานะการทำความสะอาดที่ล้มเหลวไว้ ทั้งนี้ไม่ได้พิสูจน์พฤติกรรมการเพิกถอนนโยบาย/tunnel ทั้งหมด |
 | การกักกันโปรเซสและทรัพยากร | **Main: อิมพลีเมนต์ขีดจำกัดพื้นฐานแล้ว** | worker ที่ไม่ใช่ root, rootfs แบบอ่านอย่างเดียว, ตัด capabilities, no-new-privileges, ขีดจำกัด CPU/memory/PID ของ Docker และจำกัดขนาด output ของ exec โควตาเครือข่ายทั้งงาน, การนับรวมข้ามเส้นทาง panel/MCP/proxy และตาราง capability ที่สมบูรณ์ยังเปิดอยู่ |
 | ข้อมูล metadata การเชื่อมต่อที่อยู่นอกเหนือการควบคุมของ worker | **Main: อิมพลีเมนต์แล้ว** | ไฟล์ `egress.jsonl` ที่เป็นของ proxy เท่านั้น เก็บงาน, host/port, ที่อยู่ที่ resolve ได้, การตัดสินใจ/โปรโตคอล และจำนวนไบต์ โดย CONNECT/SOCKS ใน main เป็นแบบ opaque; log เหล่านี้ไม่ใช่ดัชนี URL แบบเต็ม |
@@ -61,10 +61,10 @@ Docker socket เป็นของ runner ไม่ใช่ worker โดย r
 
 Bash และเครื่องมือคำสั่งแบบกำหนดเองใช้ runner เมื่อถูกบังคับ ส่วน Native HTTP และ WebFetch รันใน panel และใช้การตรวจสอบขอบเขตระดับงาน/pinned dialers ซึ่งไม่ได้วิ่งผ่าน container proxy เดียวกันทั้งหมด ตัวป้องกันการนำทางของเบราว์เซอร์ไม่ใช่ข้อพิสูจน์ว่าทุก subresource/socket ของเบราว์เซอร์ถูกกักกัน เส้นทางของ Shared/remote MCP และ file-tool ต้องการหลักฐานความเป็นเจ้าของ, การกักกัน และการระบุตัวตนของตัวเอง การห่อหุ้ม Bash ต้องไม่ถูกอธิบายว่าเป็นการห่อหุ้มทุกเครื่องมือ, บริการ หรือ goroutine
 
-ดูเพิ่มเติมที่ `agent/sandbox.go`,
-`server/customtool.go`,
-`server/sharedbrowser_guard.go` และ
-`server/mcpdiscover_sandbox_test.go`
+ดูเพิ่มเติมที่ `crates/apex-agent/src/sandbox.rs`,
+`crates/apex-server/src/customtool.rs`,
+`crates/apex-server/src/sharedbrowser_guard.rs` และ
+`crates/apex-server/src/mcp_sandbox.rs`
 
 ## การบังคับใช้ขอบเขตที่มีอยู่ใน main
 

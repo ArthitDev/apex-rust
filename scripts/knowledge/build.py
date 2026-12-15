@@ -2,8 +2,10 @@
 """Build the embedded knowledge pack from the official sources.
 
 The output is committed so the agent binary does not need network access at
-runtime. Re-run this script to refresh the pack; it records the source URL,
-license, retrieval date and source digest in knowledge/data/sources.json.
+runtime. Re-run this script to refresh the pack; it writes the three packs to
+crates/apex-knowledge/data/ (where the binary embeds them) and records the
+source URL, license, retrieval date and source digest in
+knowledge/data/sources.json.
 
 Usage:
     python3 scripts/knowledge/build.py
@@ -23,6 +25,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "knowledge" / "data"
+# The Rust crates embed these files with include_str!/include_bytes!, so the
+# packs must land here for a rebuild to reach the binary.
+PACK_DIR = ROOT / "crates" / "apex-knowledge" / "data"
 LICENSES = ROOT / "knowledge" / "licenses"
 
 ATTACK_URL = "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"
@@ -198,7 +203,7 @@ def main() -> int:
     manifest = {"generated_at": retrieved, "sources": []}
     for source, title, license_name, url, license_url, sha256, entries in packs:
         write_json(
-            DATA / f"{source}.json",
+            PACK_DIR / f"{source}.json",
             {
                 "source": source,
                 "title": title,
@@ -220,7 +225,7 @@ def main() -> int:
                 "retrieved_at": retrieved,
                 "sha256": sha256,
                 "entries": len(entries),
-                "data_file": f"data/{source}.json",
+                "data_file": f"crates/apex-knowledge/data/{source}.json",
             }
         )
 
@@ -236,7 +241,7 @@ def main() -> int:
     print(f"attack: {len(attack)} entries")
     print(f"wstg:   {len(wstg)} entries")
     print(f"cwe:    {len(cwe)} entries")
-    print(f"wrote {DATA} and {LICENSES}")
+    print(f"wrote {PACK_DIR}, {DATA} and {LICENSES}")
     return 0
 
 

@@ -56,7 +56,7 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
 ```
 
 - **Same source as the sandbox egress proxy.** The export runs the derivation the
-  per-task `apex-egress-proxy` policy is built from (see `docs/SANDBOX.md`):
+  per-task `apex-egress-proxy` policy is built from (see `docs/security/SANDBOX.th.md`):
   operator-approved task scope (`approved_by_operator = true`), the company grants
   frozen at approval, and enabled operator task allow rules. Agent-added,
   auto-added and expanded rows are coverage-only and are never exported.

@@ -6,7 +6,7 @@ APEX เป็นระบบแบบ Self-hosted รูปแบบที่�
 | :--- | :--- | :--- |
 | สคริปต์ติดตั้งคลิกเดียว | Docker พร้อม Compose v2 หรือ Toolchain สำหรับคอมไพล์และ Node 22 | ต้องการให้สคริปต์เลือก Docker หรือ Local build ให้อัตโนมัติ |
 | Docker Compose | Docker Engine 24+ หรือ Docker Desktop, Compose v2, buildx | ต้องการเห็นและควบคุมทุกขั้นตอนด้วยตนเอง |
-| ไบนารีสำเร็จรูปหรือ Build จากซอร์ส | Cargo/Rust (สำหรับ `apex`) หรือ Go 1.26 (สำหรับต้นฉบับ), Node 22, PostgreSQL ที่มีอยู่แล้ว | ไม่สามารถรัน Docker ได้ หรือต้องการไบนารีไฟล์เดียว |
+| ไบนารีสำเร็จรูปหรือ Build จากซอร์ส | Cargo/Rust (สำหรับ `apex`), Node 22, PostgreSQL ที่มีอยู่แล้ว | ไม่สามารถรัน Docker ได้ หรือต้องการไบนารีไฟล์เดียว |
 
 ## ความต้องการของระบบ (Requirements)
 
@@ -71,7 +71,7 @@ docker compose --profile build-only build apex-worker apex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-ใช้คู่พารามิเตอร์ `-f` เดียวกันนี้กับทุกคำสั่งถัดไป (`logs`, `up -d apex`, `down`) สำหรับ Docker Engine ภายใน WSL2 ที่เก็บโค้ดไว้ใต้ `/mnt/c` จะเจอปัญหาเดียวกัน ให้ใช้ Overlay นี้หรือย้ายโฟลเดอร์โปรเจกต์เข้าไปอยู่ใน Native filesystem ของ WSL2 ดูหัวข้อ [Docker Desktop on Windows and macOS](../../README.th.md#docker-desktop-บน-windows-และ-macos) สำหรับการย้าย `keys` และ `data` ที่มีอยู่เดิม
+ใช้คู่พารามิเตอร์ `-f` เดียวกันนี้กับทุกคำสั่งถัดไป (`logs`, `up -d apex`, `down`) สำหรับ Docker Engine ภายใน WSL2 ที่เก็บโค้ดไว้ใต้ `/mnt/c` จะเจอปัญหาเดียวกัน ให้ใช้ Overlay นี้หรือย้ายโฟลเดอร์โปรเจกต์เข้าไปอยู่ใน Native filesystem ของ WSL2 พร้อมย้าย `keys` และ `data` ที่มีอยู่เดิมตามไปด้วย
 
 ### การเข้าถึงจากเครื่องอื่น
 
@@ -96,8 +96,8 @@ docker compose up -d apex
 
 ## แนวทางการติดตั้งอื่นๆ
 
-- ไบนารีสำเร็จรูปและ Release archives: ดูใน [README.th.md](../../README.th.md) ตัวเลือกที่ 3 และ 5
-- คอมไพล์ไบนารีจากซอร์สโค้ด: ดูตัวเลือกที่ 4 ในส่วนเดียวกัน
+- ไบนารีสำเร็จรูปและ Release archives: ดู [README.md](../../README.md) และหน้า Releases บน GitHub
+- คอมไพล์ไบนารีจากซอร์สโค้ด: รัน `./build.sh --release` หรือ `cargo build --release --bin apex`
 - ภาพ GHCR สำเร็จรูป: ตั้งแต่เวอร์ชัน `0.7.1` เป็นต้นไปเผยแพร่แบบสาธารณะและสามารถ Pull ได้โดยไม่ต้องใช้ Credential
 
 ## การแก้ไขปัญหาเบื้องต้น (Troubleshooting)

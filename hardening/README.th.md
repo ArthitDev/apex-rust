@@ -14,15 +14,15 @@
 
 ## ขอบเขตและความสามารถ
 
-- **ลำดับความสำคัญ (Priority):** กฎชุดนี้อยู่ที่ Priority `70–72` ซึ่ง **ต่ำกว่า** กฎ Built-in สำหรับปฏิเสธคำสั่งทำลายล้าง (`80/90/100`) ฟังก์ชัน `intercept.Match` จะคืนค่ากฎแรกที่ตรงตามลำดับ Priority จากมากไปน้อย ดังนั้นคำสั่งที่มีความเสี่ยงทำลายล้าง (เช่น `pip install x && curl -X DELETE ...`) จะยังชนกฎปฏิเสธของ `DELETE` ก่อน แทนที่จะถูกลดระดับลงมาเป็นแค่การขออนุมัติ
+- **ลำดับความสำคัญ (Priority):** กฎชุดนี้อยู่ที่ Priority `70–72` ซึ่ง **ต่ำกว่า** กฎ Built-in สำหรับปฏิเสธคำสั่งทำลายล้าง (`80/90/100`) ฟังก์ชัน `Interceptor::match_tool` (`crates/apex-hardening/src/lib.rs`) จะคืนค่ากฎแรกที่ตรงตามลำดับ Priority จากมากไปน้อย ดังนั้นคำสั่งที่มีความเสี่ยงทำลายล้าง (เช่น `pip install x && curl -X DELETE ...`) จะยังชนกฎปฏิเสธของ `DELETE` ก่อน แทนที่จะถูกลดระดับลงมาเป็นแค่การขออนุมัติ
 - **Tripwire ไม่ใช่ Security Boundary:** Regex จับคู่กับ JSON `tool_input` ดิบแบบ Best effort จึงยังมีวิธีเลี่ยง (Bypass) และ False positives (ระบุไว้ใน `skills/third-party-code-review/SKILL.md`) ตัวควบคุมที่แท้จริงคือการตัดสินใจของมนุษย์ต่อสิ่งที่กฎดักจับได้ ส่วนสกิลทำหน้าที่กำกับวินัยของ Agent ในกรณีที่กฎจับไม่ถึง
 - **กฎที่บังคับใช้เด็ดขาด 1 ข้อ:** การอ่าน `/app/keys/*`, `/proc/<pid>/environ` หรือ DSN จะถูกตั้งเป็น `deny` (ไม่ใช่แค่ขออนุมัติ) ส่วน SHA-256 blocklist และขั้นตอนอื่นอาศัยวินัยของ Agent ตามสกิล
 - **โหมด Target-only:** เมื่อรอบการรันใช้โหมดเครื่องมือแบบ Target-only ระบบจะตรวจเฉพาะกฎ Built-in โดยไม่ตรวจกฎชุดนี้ แต่สกิลยังคงมีผลผูกพันกับ Agent อยู่
 
 ## การทดสอบ
 
-`hardening/rulecheck_test.go` จะอ่านกฎ `[hardening]` จาก `intercept-rules.sql` โดยตรง แล้วรันผ่าน `intercept.Match` (Go RE2) เพื่อทดสอบ Positive matches, Bypass ที่ปิดแล้ว, Bypass/False positives ที่บันทึกไว้ และลำดับความสำคัญที่อยู่ใต้ Built-in destructive denies:
+ชุดทดสอบใน `crates/apex-hardening/src/lib.rs` จะอ่านกฎ `[hardening]` จาก `intercept-rules.sql` โดยตรง แล้วรันผ่าน `Interceptor::match_tool` (regex crate ของ Rust) เพื่อทดสอบ Positive matches, Bypass ที่ปิดแล้ว, Bypass/False positives ที่บันทึกไว้ และลำดับความสำคัญที่อยู่ใต้ Built-in destructive denies:
 
 ```bash
-go test -v ./hardening
+cargo test -p apex-hardening -v
 ```

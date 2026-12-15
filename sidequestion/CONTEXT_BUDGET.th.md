@@ -35,7 +35,7 @@
 คำสั่งตรวจสอบ (ใช้กับฐานข้อมูลทดสอบแยกต่างหากเท่านั้น):
 
 ```sh
-go test -race ./sidequestion ./db ./server -run 'TestSide|TestCheckpoint|TestSnapshot|TestBuildRequest|TestService|TestMainSide|TestTaskArchive' -count=1
+cargo test --workspace
 cargo build -p apex-cli
 npx tsc --noEmit
 npm run build -- --webpack

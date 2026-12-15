@@ -1,6 +1,6 @@
 Knowledge pack attribution
 
-The files under knowledge/data/ are generated from the sources below and are
+The files under crates/apex-knowledge/data/ are generated from the sources below and are
 distributed under their own terms. They are not covered by the repository's
 AGPL-3.0 license.
 

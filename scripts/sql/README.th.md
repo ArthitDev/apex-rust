@@ -2,8 +2,8 @@
 
 ไฟล์ `20261115-task-query-indexes.sql` เพิ่ม PostgreSQL Indexes 2 ตัวสำหรับคิวรีที่มีอยู่แล้ว:
 
-- `activity(tool_use_id) INCLUDE (is_error) WHERE kind = 'tool_result'` รองรับการ Join ผลลัพธ์เครื่องมือใน `db/commands.go` (`LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'`) ซึ่งไม่ได้จำกัดด้วย `exploration_id`
-- `llm_usage((COALESCE(task_id, '')), model) INCLUDE (task_id, input_tokens, output_tokens, cache_read, cache_write)` รองรับการรวมยอด Token รายโมเดลต่อ Task ใน `db/llm_usage.go` (`TokenByModel`) ที่กรองด้วย `COALESCE(task_id,'') = $1`
+- `activity(tool_use_id) INCLUDE (is_error) WHERE kind = 'tool_result'` รองรับการ Join ผลลัพธ์เครื่องมือใน `crates/apex-db/src/commands.rs` (`LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'`) ซึ่งไม่ได้จำกัดด้วย `exploration_id`
+- `llm_usage((COALESCE(task_id, '')), model) INCLUDE (task_id, input_tokens, output_tokens, cache_read, cache_write)` รองรับการรวมยอด Token รายโมเดลต่อ Task ใน `crates/apex-db/src/llm_usage.rs` (`token_by_model`) ที่กรองด้วย `COALESCE(task_id,'') = $1`
 
 ## การนำไปใช้งาน
 

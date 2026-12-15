@@ -19,7 +19,7 @@ docker compose logs apex | grep "Setup token"
 จากซอร์สโค้ด (ไม่ฝัง UI):
 
 ```bash
-go run ./cmd/apex                       # เฉพาะ Backend, 127.0.0.1:8787
+cargo run --bin apex -- -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788   # เฉพาะ Backend
 cd web && npm run dev                    # UI ที่ :5173, /api proxy ไปที่ Backend
 # หรือ: ./dev.sh                         # ทั้งคู่ พร้อม Traffic proxy ที่ :8788
 ```
@@ -63,7 +63,7 @@ gunzip -c backups/apex-db-<ts>.sql.gz | docker compose exec -T postgres \
 
 **ต้องสำรอง Key directory แยกต่างหากด้วยเสมอ:** หากไม่มี `jwt.key` และ `secret.key` จะไม่สามารถยืนยัน JWT หรือถอดรหัสความลับที่เก็บในฐานข้อมูลได้
 
-Schema migrations เป็นแบบเดินหน้าอย่างเดียว (`db/migrations/`) ไม่มี Down migrations หากต้องการย้อนเวอร์ชันให้ Dump ฐานข้อมูลก่อนอัปเกรด แล้วกู้คืนกลับลงฐานข้อมูลว่างก่อนเริ่มไบนารีรุ่นเดิม
+Schema migrations เป็นแบบเดินหน้าอย่างเดียว (`crates/apex-db/migrations/`) ไม่มี Down migrations หากต้องการย้อนเวอร์ชันให้ Dump ฐานข้อมูลก่อนอัปเกรด แล้วกู้คืนกลับลงฐานข้อมูลว่างก่อนเริ่มไบนารีรุ่นเดิม
 
 ## 4. การหมุนเวียนกุญแจ (Key Rotation)
 
@@ -87,5 +87,5 @@ docker compose restart apex
 
 - `GET /api/health` — สถานะระบบ เวอร์ชัน และสุขภาพ Provider
 - `GET /api/logs`, `GET /api/logs/stream` — Log sink แบบ Live (ดูใน **System → Logs**)
-- `scripts/verify.sh` — รัน CI checks ในเครื่อง (`--full` เพิ่ม `-race` และ Web static build)
-- `go test -p 1 ./...` — รันการทดสอบทั้งหมด (ตั้งค่า `APEX_PG_DSN` เพื่อให้เทสต์ที่ต้องใช้ฐานข้อมูลทำงานด้วย)
+- `scripts/verify.sh` — รัน CI checks ในเครื่อง (`--full` เพิ่ม workspace tests ครบชุดและ Web static build, `--security` รัน `cargo audit`)
+- `cargo test --workspace` — รันการทดสอบทั้งหมด (ตั้งค่า `APEX_TEST_DATABASE_URL` เพื่อให้เทสต์ที่ต้องใช้ PostgreSQL ทำงานด้วย)

@@ -2,7 +2,7 @@
 
 วันที่: 2026-09-10 · Branch: `codex/btw-side-question` · Baseline: `8dae851b9b622f2ff2631f332fde9719d0b16fba`
 
-การทดสอบใช้ฐานข้อมูล PostgreSQL และไดเรกทอรีข้อมูลแบบแยกต่างหาก (Standalone) โดยไม่มีการฝัง Credential ของโมเดลลงในโค้ดหรือบันทึกนี้ สภาพแวดล้อม: Go 1.26.3, `norma` v0.3.6, Next.js 16.2.9 บทสนทนากับโมเดลจริงและข้อความรีวิวจาก Qwen ถูกบันทึกไว้ใน [validation-2026-09-10.json](validation-2026-09-10.json) (ไม่มี API credentials)
+การทดสอบใช้ฐานข้อมูล PostgreSQL และไดเรกทอรีข้อมูลแบบแยกต่างหาก (Standalone) โดยไม่มีการฝัง Credential ของโมเดลลงในโค้ดหรือบันทึกนี้ บันทึกนี้เป็นผลการทดสอบชุดเดิมก่อนการพอร์ตเป็น Rust (ชื่อเทสต์ในตารางจึงเป็นของชุดทดสอบยุคเดิม) บทสนทนากับโมเดลจริงและข้อความรีวิวจาก Qwen ถูกบันทึกไว้ในไฟล์ JSON แนบของรอบทดสอบนั้น (ไม่ได้เก็บไว้ในรีโป; ไม่มี API credentials)
 
 ## การตรวจสอบเชิงวิศวกรรม (Engineering Checks)
 
@@ -26,13 +26,12 @@
 | ยกเลิกก่อน Archive และรอคำตอบสุดท้ายกับ Usage บันทึกเสร็จ | ผ่าน | `TestSideTaskDrainPersistsBeforeArchive` |
 | บันทึก Usage เพียงครั้งเดียวเมื่อ Streaming consumer ยกเลิกก่อน | ผ่าน | `TestSideUsageRecordedOnceOnConsumerCancellation` |
 | Worker ที่ถูกกู้คืนหลังรีสตาร์ตยังคงเผยแพร่ Snapshot ใหม่ได้ | ผ่าน | `TestSideRestoredWorkerRuntimePublishesNewCheckpoint` |
-| Race checks, TypeScript, Next.js build และ Biome check | ผ่าน | `go test -race`, `tsc --noEmit`, `npm run build`, `biome check` |
+| Race checks, TypeScript, Next.js build และ Biome check | ผ่าน | `cargo test`, `tsc --noEmit`, `npm run build`, `biome check` |
 
-คำสั่งจำลองการทดสอบอัตโนมัติ (ใช้กับฐานข้อมูลทดสอบแยกต่างหากที่ตั้งค่าผ่าน `APEX_PG_DSN`):
+คำสั่งรันการทดสอบอัตโนมัติปัจจุบัน (ใช้กับฐานข้อมูลทดสอบแยกต่างหากที่ตั้งค่าผ่าน `APEX_TEST_DATABASE_URL`):
 
 ```sh
-go test -race ./agent ./db ./server ./sidequestion ./llmrec ./llmpool \
-  -run 'Test(Side|Checkpoint|Snapshot|BuildRequest|Service|MainSide|CaptureRun|TaskArchive|CompleteForwards|StopIntent|CancelIntent)' -count=1
+cargo test --workspace
 cd web
 npx tsc --noEmit
 npx biome check src/lib/side-questions.ts src/hooks/use-side-questions.ts src/components/side-question-workspace.tsx

@@ -36,7 +36,7 @@ HTTP/WebFetch ของ panel ใช้การตรวจสอบขอบ�
 
 | ด้าน | การอิมพลีเมนต์ใน main | ขอบเขตการตรวจรับที่ยังเหลืออยู่ |
 | --- | --- | --- |
-| Runner API | health, exec, kill และ delete ที่ยืนยันตัวตนด้วย Bearer; ส่ง structured argv, cwd, filtered environment, timeout และฟิลด์ขอบเขต | นี่คือ API จริงใน `runner.go` และ `types.go` ไม่ใช่ API นโยบาย/ความสามารถ/เซสชันแบบแบ่งเวอร์ชันตามข้อเสนอเก่า |
+| Runner API | health, exec, kill และ delete ที่ยืนยันตัวตนด้วย Bearer; ส่ง structured argv, cwd, filtered environment, timeout และฟิลด์ขอบเขต | นี่คือ API จริงใน `crates/apex-sandbox/src/runner.rs` และ `crates/apex-sandbox/src/types.rs` ไม่ใช่ API นโยบาย/ความสามารถ/เซสชันแบบแบ่งเวอร์ชันตามข้อเสนอเก่า |
 | Admission | การตรวจสอบในโหมด required จะล้มเหลวหากไม่มี runner/Docker ที่ใช้งานได้ ไม่มีการ fallback ไปรันบน host โดยอัตโนมัติ | วินิจฉัยกรณีขาด image, credentials, เครือข่าย และ host capabilities ที่มีผลจริง การเริ่มต้นสำเร็จเพียงอย่างเดียวไม่ได้รับรองคุณสมบัติการแยกส่วนทุกประการ |
 | ขีดจำกัด Worker | หน่วยความจำ 2 GiB, 2 CPUs, จำกัด PID 512; ผลลัพธ์ของ exec ถูกจำกัดขนาดโดย runner | การตั้งค่าเป็นระดับ container ที่ใช้ร่วมกันระหว่างการรันภายในงานเดียวกัน ไม่ใช่งบประมาณเครือข่ายตลอดทั้งงานหรือการนับรวมของงาน panel/MCP |
 | ขีดจำกัด Proxy | หน่วยความจำ 256 MiB, 0.5 CPU, จำกัด PID 128 | แยกคิดต้นทุนของ proxy ต่างหาก พฤติกรรมเมื่อ audit/network อิ่มตัวหรือล้มเหลวยังต้องการสัญญาที่ชัดเจน |

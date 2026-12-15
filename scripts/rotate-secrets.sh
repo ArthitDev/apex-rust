@@ -57,7 +57,7 @@ cleanup() {
 trap cleanup EXIT
 
 gen_jwt_key() {
-  # 32 bytes hex = 64 alphanumeric chars (satisfies loadOrCreateJWTKey >= 32 bytes)
+  # 32 bytes hex = 64 alphanumeric chars (satisfies load_or_create_jwt_key >= 32 bytes)
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex 32
   else
@@ -66,7 +66,7 @@ gen_jwt_key() {
 }
 
 gen_secret_key() {
-  # 32 random bytes base64-encoded (matches db.ParseSecretKey / loadSecretKey)
+  # 32 random bytes base64-encoded (matches apex_db::secrets::parse_secret_key)
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -base64 32
   else

@@ -17,7 +17,7 @@ Focused follow-up for password change and task archive pagination/batch handling
 - **Initial Audit Branch**: `feat/frontend-api-parity` (base `main` @ `1c19e13`, merged via PR #8)
 - **Refreshed Against**: `main` @ `c16be4f` (2026-12-12, post-PR #12–#14)
 - **Audit Scope**: Full 1-to-1 comparison of every HTTP/SSE call site in `web/src/lib/api.ts`, `web/src/lib/api-fetch.ts`, `web/src/lib/side-questions.ts`, `web/src/hooks/`, `web/src/app/`, and `web/src/components/` against all mounted routes in `crates/apex-server/src/router.rs` and handler implementations in `crates/apex-server/src/handlers/**`, `auth.rs`, `chatbridge_api.rs`, `chatupload.rs`, `conversations.rs`, and `broadcast.rs`.
-- **Owned Modifications**: Original parity fixes in PR #8 were scoped to `web/**` and `docs/FRONTEND_PARITY_REPORT.md`; subsequent backend closures landed in PR #12–#14 and are tracked below.
+- **Owned Modifications**: Original parity fixes in PR #8 were scoped to `web/**` and `docs/architecture/FRONTEND_PARITY_REPORT.md`; subsequent backend closures landed in PR #12–#14 and are tracked below.
 
 ---
 

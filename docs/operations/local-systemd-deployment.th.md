@@ -60,11 +60,13 @@ sudo chmod 0600 /opt/apex/config.json
 
 ## การ Build และติดตั้ง
 
-ไบนารีจะฝัง UI เข้าไปเมื่อ build ด้วย `-tags embedui` หากต้องการ build UI ใหม่จากซอร์สโค้ด ให้รัน `npm ci` และ `npm run build:static` ใน `web/`, สร้างไดเรกทอรีแม่ด้วย `mkdir -p server/webui` และแทนที่ `server/webui/dist` ด้วย `web/out` จากนั้น build ไบนารีด้วย:
+UI ถูกเสิร์ฟจากไดเรกทอรีที่ระบุในตัวแปร `APEX_WEBUI_DIR` (ดู `crates/apex-server/src/webui.rs`) หากต้องการ build UI ใหม่จากซอร์สโค้ด ให้รัน `npm ci` และ `npm run build:static` ใน `web/` แล้วคัดลอก `web/out` ไปไว้ที่ `webui/` (หรือรัน `./build.sh` ซึ่ง Sync ให้อัตโนมัติ) จากนั้น build ไบนารีด้วย:
 
 ```bash
-CGO_ENABLED=0 go build -tags embedui -trimpath -o apex ./cmd/apex
+cargo build --release --bin apex
 ```
+
+หรือ `./build.sh --release` เพื่อ build และ Package พร้อม `webui/`
 
 ติดตั้งไบนารีลงใน `<install-dir>`:
 
@@ -111,7 +113,7 @@ curl --fail --silent --show-error http://127.0.0.1:8787/api/health
 
 ### การแยกส่วน Agent (Agent isolation)
 
-เนื่องจาก `docs/examples/apex.service` รันเซิร์ฟเวอร์ในฐานะ `<apex-user>` ที่ไม่ใช่ root (`User=apex`) จึงไม่สามารถใช้การลดสิทธิ์ `-exec-uid`/`-exec-gid` ได้: `ResolveExecPrivilege` จะปิดการลดสิทธิ์เมื่อเซิร์ฟเวอร์ไม่ใช่ root (และจะ error หากส่ง flag เหล่านั้นเข้ามาอย่างชัดเจน) ไฟล์ unit ตัวอย่างจงใจละเว้น `-exec-uid`/`-exec-gid` ดังนั้น agent และเครื่องมือที่ถูกเรียกใช้จะรันภายใต้ตัวตนบริการ `<apex-user>` แทนที่จะเป็นบัญชี executor แยกต่างหาก โครงสร้างไดเรกทอรีรันที่เป็นของ root และการกักกันด้วยกลุ่ม executor มีอยู่เฉพาะเมื่อเซิร์ฟเวอร์รันเป็น root พร้อมระบุ `-exec-uid`/`-exec-gid` อย่างชัดเจน หากคุณต้องการการกักกันด้วย executor ที่ไม่มีสิทธิ์พิเศษ ให้ใช้การติดตั้งแบบ Docker ซึ่งเป็นเส้นทางที่รองรับสำหรับโมเดลการแยกส่วนนั้น
+เนื่องจาก `docs/examples/apex.service` รันเซิร์ฟเวอร์ในฐานะ `<apex-user>` ที่ไม่ใช่ root (`User=apex`) จึงไม่สามารถใช้การลดสิทธิ์ `-exec-uid`/`-exec-gid` ได้: `resolve_exec_privilege` (`crates/apex-server/src/execpriv.rs`) จะปิดการลดสิทธิ์เมื่อเซิร์ฟเวอร์ไม่ใช่ root (และจะ error หากส่ง flag เหล่านั้นเข้ามาอย่างชัดเจน) ไฟล์ unit ตัวอย่างจงใจละเว้น `-exec-uid`/`-exec-gid` ดังนั้น agent และเครื่องมือที่ถูกเรียกใช้จะรันภายใต้ตัวตนบริการ `<apex-user>` แทนที่จะเป็นบัญชี executor แยกต่างหาก โครงสร้างไดเรกทอรีรันที่เป็นของ root และการกักกันด้วยกลุ่ม executor มีอยู่เฉพาะเมื่อเซิร์ฟเวอร์รันเป็น root พร้อมระบุ `-exec-uid`/`-exec-gid` อย่างชัดเจน หากคุณต้องการการกักกันด้วย executor ที่ไม่มีสิทธิ์พิเศษ ให้ใช้การติดตั้งแบบ Docker ซึ่งเป็นเส้นทางที่รองรับสำหรับโมเดลการแยกส่วนนั้น
 
 ทุกครั้งที่เริ่มต้น เซิร์ฟเวอร์จะรันการทดสอบตัวเองด้านการแยกส่วน agent (agent isolation self-test) ก่อนที่จะเปิดคลังข้อมูล ภายใต้ยูนิตนี้ การทดสอบตัวเองจะรายงานว่าการลดสิทธิ์ถูกปิดอยู่ และเซิร์ฟเวอร์จะเริ่มต้นในโหมดการแยกส่วนแบบ **degraded**; ไม่จำเป็นต้องใส่ flag และไม่ต้องแก้ยูนิต การเริ่มต้นแบบ degraded จะ:
 

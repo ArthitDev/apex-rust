@@ -40,4 +40,4 @@ Sidecar เข้าถึงได้เฉพาะภายในเครื
 - **No egress (`internal: true`):** เครือข่าย `ghidra-internal` ไม่มีการเชื่อมต่ออินเทอร์เน็ตขาออก
 - **Container hardening:** รันด้วย `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, `cpus: 2.0` และมีเฉพาะ Volume `ghidra-data` สำหรับโปรเจกต์
 - **Client guards:** บังคับใช้เฉพาะ `http`/`https`, ปิด Proxy แวดล้อม, ปฏิเสธ Cross-host redirects, จำกัดอัปโหลด 512 MiB และตอบกลับ 8 MiB, ตรวจ Path traversal บน `job_id`/`addr` และไม่เรียก Shell
-- **การทดสอบ:** `go test ./ghidra/ ./agent/ -run 'TestClient|TestGhidra'`
+- **การทดสอบ:** `cargo test -p apex-ghidra --test ghidra_tests` และ `cargo test -p apex-agent ghidra`

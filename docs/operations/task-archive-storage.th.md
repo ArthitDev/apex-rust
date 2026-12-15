@@ -48,4 +48,4 @@ APEX_ARCHIVE_S3_SSE=AES256
 
 ## การทดสอบการเชื่อมต่อ
 
-รัน `apex-archive-check` (หรือ `go run ./cmd/apex-archive-check`) เพื่อทดสอบอัปโหลด ตรวจสอบ SHA-256 ดาวน์โหลด และลบ Object ทดสอบขนาดเล็กโดยไม่แตะต้องข้อมูล Task จริง
+รัน `apex-archive-check` (หรือ `cargo run -p apex-archive-check`) เพื่อทดสอบอัปโหลด ตรวจสอบ SHA-256 ดาวน์โหลด และลบ Object ทดสอบขนาดเล็กโดยไม่แตะต้องข้อมูล Task จริง

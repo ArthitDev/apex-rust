@@ -37,7 +37,7 @@ APEX เป็นเครื่องมือด้าน Offensive Security �
 
 ระบบเชื่อถือไฟล์ผลลัพธ์ของ Scanner (`output.json`) ที่ `ingest_bbot` อ่านเข้ามา ฟิลด์ `scope_distance` ใน Event ที่เกี่ยวข้องกับขอบเขตถือเป็นคำตัดสินของ Scanner เองและจะถูกนำเข้าตามนั้น โดย Event ที่ Scanner ระบุว่าอยู่ในขอบเขตจะถือว่า In-scope โดยไม่ถูกตรวจสอบซ้ำกับชุดกฎของระบบ
 
-จุดบังคับใช้ขอบเขตความน่าเชื่อถือ (Trust Boundary) สำหรับการเพิ่ม Asset คือ `insert_assets` ซึ่งจะนำทุก Candidate ผ่านฟังก์ชัน `EvaluateAssetGate`: กฎ Block จะถูกใช้เสมอ และ Allow-list ของ Task จะถูกบังคับใช้เมื่อมีการตั้งค่าไว้ Candidate ที่ถูกปฏิเสธจะคืนค่าข้อผิดพลาด `insertion forbidden` และจะไม่ถูกบันทึกลงฐานข้อมูล ทำให้ไม่สามารถเข้าสู่ขั้นตอนการรัน Task ได้
+จุดบังคับใช้ขอบเขตความน่าเชื่อถือ (Trust Boundary) สำหรับการเพิ่ม Asset คือ `insert_assets` ซึ่งจะนำทุก Candidate ผ่านฟังก์ชัน `evaluate_asset_gate` (`crates/apex-db/src/asset_intercept_match.rs`): กฎ Block จะถูกใช้เสมอ และ Allow-list ของ Task จะถูกบังคับใช้เมื่อมีการตั้งค่าไว้ Candidate ที่ถูกปฏิเสธจะคืนค่าข้อผิดพลาด `insertion forbidden` และจะไม่ถูกบันทึกลงฐานข้อมูล ทำให้ไม่สามารถเข้าสู่ขั้นตอนการรัน Task ได้
 
 ช่องว่างที่ยอมรับได้: เมื่อ Task ไม่มี Allow-list จะไม่มีกฎ Allow ให้บังคับใช้ (กฎ Block ยังคงทำงาน) และ Host ใดๆ ที่มากับ In-scope Event ที่ไม่ถูก Block จะเข้าสู่ Graph ในฐานะ Asset ผู้ดูแลระบบที่พึ่งพาเฉพาะกฎของ Scanner ควรกำหนด Allow-list ต่อ Task หรือตรวจสอบ `output.json` ก่อนนำเข้า
 
@@ -55,7 +55,7 @@ APEX เป็นเครื่องมือด้าน Offensive Security �
 
 - **โครงสร้างไดเรกทอรีที่แยกขาด:** Main agent และ Planner ทำงานใน `tasks/<id>/main`, Worker ทำงานใน `tasks/<id>/i<N>`, และ Chat ทำงานใน `sessions/<id>` ไดเรกทอรีแม่ (`tasks/`, `sessions/`, `tasks/<id>`) มีสิทธิ์ `root:root 0755` ทำให้ Executor ไม่สามารถสร้าง เปลี่ยนชื่อ หรือลบรายการในระดับแม่ได้
 - **การป้องกันไฟล์สำคัญ:** `keys/` (`jwt.key`, `secret.key`), ไฟล์ Config และกุญแจ MITM CA ถูกจำกัดสิทธิ์เฉพาะ Root และ Environment block ของเซิร์ฟเวอร์บน Linux จะถูก Scrub เพื่อไม่ให้มี `APEX_PG_DSN`, `APEX_SECRET_KEY`, LLM API keys หรือ Proxy/Base URLs หลุดเข้าไปใน `/proc/<pid>/environ`
-- **File Tools Confinement:** เครื่องมือจัดการไฟล์ของ Agent (`Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Glob`, `Grep`) รันภายในเซิร์ฟเวอร์แต่ถูกจำกัดอยู่เฉพาะ Working directory ของรอบนั้นผ่าน `os.Root` (ใน Rust เทียบเท่า `cap_std::fs::Dir`) ปฏิเสธ Absolute path ภายนอก, `..` และ Symlink ที่ชี้ออกนอกขอบเขต
+- **File Tools Confinement:** เครื่องมือจัดการไฟล์ของ Agent (`Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Glob`, `Grep`) รันภายในเซิร์ฟเวอร์แต่ถูกจำกัดอยู่เฉพาะ Working directory ของรอบนั้นผ่าน `cap_std::fs::Dir` ปฏิเสธ Absolute path ภายนอก, `..` และ Symlink ที่ชี้ออกนอกขอบเขต
 - **Spills และ Custom-tool Scripts:** เมื่อเปิดใช้ Privilege drop สคริปต์ Custom tool จะถูกเขียนไว้ที่ `<data>/exec-scripts` (Root เป็นเจ้าของ Executor อ่านได้แต่แก้ไม่ได้) และผลลัพธ์คำสั่งที่เกินขนาด (Spills) จะถูกเขียนไว้ที่ `<data>/spill/tasks/<id>` หรือ `<data>/spill/sessions/<id>` (สิทธิ์ `0750` โดย Root และ Executor group)
 - **Persistence Tools:** การเพิ่ม Custom tools, MCP servers และ Skills ต้องได้รับการอนุมัติจาก Operator โดยค่าเริ่มต้น
 
@@ -67,5 +67,5 @@ APEX เป็นเครื่องมือด้าน Offensive Security �
 
 ## การหมุนเวียนกุญแจและการเริ่มระบบแบบ Fail-Closed
 
-- **Fail-closed startup:** ระบบจะปรับสิทธิ์ของไดเรกทอรี Key เป็น `0700` ทุกครั้งที่เริ่มทำงาน จากนั้นตรวจสอบผ่าน `IsolationSelfTest` ว่า `keys/`, `jwt.key`, `secret.key` และ `config.json` ไม่สามารถถูกอ่านได้โดย Executor UID หากการตรวจสอบไม่ผ่าน เซิร์ฟเวอร์จะปฏิเสธการเริ่มทำงานทันที เว้นแต่จะตั้งค่า `APEX_ALLOW_UNISOLATED=1` อย่างชัดเจน
+- **Fail-closed startup:** ระบบจะปรับสิทธิ์ของไดเรกทอรี Key เป็น `0700` ทุกครั้งที่เริ่มทำงาน จากนั้นตรวจสอบผ่าน `isolation_self_test` (`crates/apex-server/src/execpriv.rs`) ว่า `keys/`, `jwt.key`, `secret.key` และ `config.json` ไม่สามารถถูกอ่านได้โดย Executor UID หากการตรวจสอบไม่ผ่าน เซิร์ฟเวอร์จะปฏิเสธการเริ่มทำงานทันที เว้นแต่จะตั้งค่า `APEX_ALLOW_UNISOLATED=1` อย่างชัดเจน
 - **Secret rotation:** ใช้สคริปต์ `scripts/rotate-secrets.sh` (ดูรายละเอียดใน [docs/operations/OPS.th.md](docs/operations/OPS.th.md)) เพื่อหมุนเวียน `jwt.key` และ `secret.key` แบบ Atomic เข้ารหัสความลับทั้งหมดในฐานข้อมูลใหม่ภายใน Transaction เดียว และยกเลิก JWT Sessions ที่ใช้งานอยู่ทั้งหมด

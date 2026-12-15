@@ -1,19 +1,19 @@
 # Provider Cache Affinity
 
-ชั้น provider จะคลี่คลายคำใบ้การกำหนดเส้นทางแคชเฉพาะ endpoint (endpoint-specific cache-routing hints) และสามารถกู้คืน TokenHub routing binding ที่หมดอายุได้ API ของโปรไฟล์และการทดสอบการเชื่อมต่อจะส่งค่าที่ปรับมาตรฐานแล้วผ่าน `agent.Config.Options`; ส่วน environment fallback จะยังคงพฤติกรรมเดิมโดยไม่เปิดใช้ affinity การเรียกใช้โดยตรงที่ละเว้นตัวเลือกใหม่จะยังคงพฤติกรรมเดิม (legacy behavior)
+ชั้น provider จะคลี่คลายคำใบ้การกำหนดเส้นทางแคชเฉพาะ endpoint (endpoint-specific cache-routing hints) และสามารถกู้คืน TokenHub routing binding ที่หมดอายุได้ API ของโปรไฟล์และการทดสอบการเชื่อมต่อจะส่งค่าที่ปรับมาตรฐานแล้วผ่าน `apex_llmpolicy::Options`; ส่วน environment fallback จะยังคงพฤติกรรมเดิมโดยไม่เปิดใช้ affinity การเรียกใช้โดยตรงที่ละเว้นตัวเลือกใหม่จะยังคงพฤติกรรมเดิม (legacy behavior)
 
 ## สัญญาการตั้งค่า (Configuration contract)
 
-ค่าศูนย์ `llmpolicy.Options{}` ใน `agent.Config` จะคงเส้นทาง provider เดิมไว้: `SessionHeaderKey` ที่ว่างจะไม่ส่ง header และ key ที่ไม่ว่างจะส่ง logical session ID โดยจะไม่เพิ่ม body cache key หรือการกู้คืน binding ที่หมดอายุ และ `Config.CachePolicy()` จะรายงานนโยบายเดิมเช่นกัน
+ค่าศูนย์ `apex_llmpolicy::Options::default()` จะคงเส้นทาง provider เดิมไว้: `SessionHeaderKey` ที่ว่างจะไม่ส่ง header และ key ที่ไม่ว่างจะส่ง logical session ID โดยจะไม่เพิ่ม body cache key หรือการกู้คืน binding ที่หมดอายุ และ `apex_llmpolicy::resolve` จะรายงานนโยบายเดิมเช่นกัน
 
 ผู้เรียกสามารถเปิดใช้ค่าเริ่มต้นของ endpoint อย่างชัดเจนได้ดังนี้:
 
-```go
-cfg.Options = llmpolicy.Options{
-    SessionHeaderMode:   llmpolicy.Auto,
-    SessionRecoveryMode: llmpolicy.Auto,
-    PromptCacheKeyMode:  llmpolicy.Auto,
-}
+```rust
+let options = apex_llmpolicy::Options {
+    session_header_mode: apex_llmpolicy::AUTO.to_string(),
+    session_recovery_mode: apex_llmpolicy::AUTO.to_string(),
+    prompt_cache_key_mode: apex_llmpolicy::AUTO.to_string(),
+};
 ```
 
 สำหรับนโยบายที่เลือกอย่างชัดเจน โหมดที่ละไว้จะถูกปรับเป็น `off` ยกเว้นชื่อ legacy header ที่ไม่ว่างจะเลือก `custom` เมื่อละเว้น header mode โหมดที่รองรับได้แก่:
@@ -22,7 +22,7 @@ cfg.Options = llmpolicy.Options{
 - `SessionRecoveryMode`: `auto` หรือ `off`; การกู้คืนอัตโนมัติจำกัดเฉพาะการตอบสนองของ TokenHub ด้านล่าง
 - `PromptCacheKeyMode`: `auto`, `session` หรือ `off`; explicit session key ต้องใช้รูปแบบสายส่ง (wire format) แบบ Chat Completions หรือ Responses
 
-การควบคุมเหล่านี้เป็นอิสระต่อกัน การปิด header จะปิดการกู้คืนที่อาศัย header แต่ไม่ได้ปิด body key หรือ implicit cache ของตัว provider เอง `llmpolicy.Resolve` และ `Config.CachePolicy()` จะคลี่คลายนโยบายโดยไม่ทำ DNS หรือส่งคำขอไปยัง provider ผลลัพธ์ของมันไม่มีข้อมูลรับรอง, prompts หรือค่าตัวระบุเซสชัน
+การควบคุมเหล่านี้เป็นอิสระต่อกัน การปิด header จะปิดการกู้คืนที่อาศัย header แต่ไม่ได้ปิด body key หรือ implicit cache ของตัว provider เอง `apex_llmpolicy::resolve` จะคลี่คลายนโยบายโดยไม่ทำ DNS หรือส่งคำขอไปยัง provider ผลลัพธ์ของมันไม่มีข้อมูลรับรอง, prompts หรือค่าตัวระบุเซสชัน
 
 ## การตั้งค่าโปรไฟล์ (Profile configuration)
 
@@ -65,4 +65,4 @@ Bindings ที่หมุนเวียนแล้วจะถูกเก�
 
 การเปลี่ยนแปลงใน provider, profile/API และ settings UI เป็นหน่วยการตรวจทานที่แยกจากกัน อินพุตของโปรไฟล์และการแสดงตัวอย่างร่างจะปรับมาตรฐานตัวเลือกก่อนสร้างหรือตรวจสอบ provider; client เก่ายังคงความหมายของฟิลด์ที่ละไว้และ header ที่ถูกล้างอย่างชัดเจนไว้
 
-ส่วนนี้ใช้ release ทางการ `github.com/BaaRai/Norma v0.4.13` ตัวเดียวกับ main โดย cache keys ระดับคำขอถูกนำไปใช้โดย APEX transport; ส่วน endpoint fallback สะท้อนถึง SDK release ที่ปักหมุดไว้นั้นและถูกส่งให้ SDK อย่างชัดเจน ไม่มี fork ส่วนตัวหรือ SDK ที่ยังไม่เผยแพร่เป็นข้อกำหนดเบื้องต้น
+ส่วนนี้ใช้พฤติกรรม provider layer ตาม release ที่ปักหมุดไว้ใน main โดย cache keys ระดับคำขอถูกนำไปใช้โดย APEX transport; ส่วน endpoint fallback สะท้อนถึง SDK release ที่ปักหมุดไว้นั้นและถูกส่งให้ SDK อย่างชัดเจน ไม่มี fork ส่วนตัวหรือ SDK ที่ยังไม่เผยแพร่เป็นข้อกำหนดเบื้องต้น

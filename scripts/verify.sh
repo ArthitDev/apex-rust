@@ -2,44 +2,48 @@
 # Verify APEX locally, reproducing the checks from .github/workflows/ci.yml.
 #
 # Usage:
-#   scripts/verify.sh [--full] [--security] [--go-only] [--web-only] [--keep-going]
+#   scripts/verify.sh [--full] [--security] [--rust-only] [--web-only] [--keep-going]
 #
-#   --full       also run `go test -race` (the CI package list) and the web static build
-#   --security   run `govulncheck ./...` (requires govulncheck in PATH)
-#   --go-only    run only the Go checks
+#   --full       also run the full workspace test suite and the web static build
+#   --security   run `cargo audit` (requires cargo-audit in PATH)
+#   --rust-only  run only the Rust checks
 #   --web-only   run only the web checks
 #   --keep-going continue after a failed step and report every failure at the end
 #   -h, --help   show this help
 #
-# The default is the fast set: gofmt, build, vet, tests, web type-check and web
-# unit tests, shellcheck and the shell/python checks. It does not need Docker.
+# The default is the fast set: cargo check, the core workspace crate tests,
+# apex-server unit and HTTP goal flow tests, web i18n/unit/typecheck and the
+# shell/python checks. It does not need Docker or PostgreSQL; the PostgreSQL
+# archive test runs only when APEX_TEST_DATABASE_URL is set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \?//'; }
+usage() {
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+}
 
 FULL=0
 SECURITY=0
-GO_ONLY=0
+RUST_ONLY=0
 WEB_ONLY=0
 KEEP_GOING=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --full) FULL=1; shift ;;
     --security) SECURITY=1; shift ;;
-    --go-only) GO_ONLY=1; shift ;;
+    --rust-only) RUST_ONLY=1; shift ;;
     --web-only) WEB_ONLY=1; shift ;;
     --keep-going) KEEP_GOING=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-if [ "$GO_ONLY" -eq 1 ] && [ "$WEB_ONLY" -eq 1 ]; then
-  echo "--go-only and --web-only are mutually exclusive" >&2
+if [ "$RUST_ONLY" -eq 1 ] && [ "$WEB_ONLY" -eq 1 ]; then
+  echo "--rust-only and --web-only are mutually exclusive" >&2
   exit 2
 fi
 if [ "$SECURITY" -eq 1 ] && [ "$WEB_ONLY" -eq 1 ]; then
-  echo "--security requires the Go checks and cannot be combined with --web-only" >&2
+  echo "--security requires the Rust checks and cannot be combined with --web-only" >&2
   exit 2
 fi
 
@@ -66,108 +70,79 @@ require_cmd() {
   fi
 }
 
-# --go-only and --web-only narrow the run; otherwise both halves are checked.
-want_go() { [ "$WEB_ONLY" -eq 0 ]; }
-want_web() { [ "$GO_ONLY" -eq 0 ]; }
+# --rust-only and --web-only narrow the run; otherwise both halves are checked.
+want_rust() { [ "$WEB_ONLY" -eq 0 ]; }
+want_web() { [ "$RUST_ONLY" -eq 0 ]; }
 
-if want_go; then
-  require_cmd go
+if want_rust; then
+  require_cmd cargo
   require_cmd git
 
-  want=$(awk '/^go /{print $2; exit}' go.mod)
-  got=$(go env GOVERSION | sed 's/^go//')
-  # Numeric compare, portable to macOS (no GNU `sort -V`). A newer toolchain
-  # is fine: CI deliberately runs a `go-stable` job alongside the pinned floor.
-  version_ge() {
-    awk -v a="$1" -v b="$2" 'BEGIN {
-      split(a, A, "."); split(b, B, ".")
-      for (i = 1; i <= 3; i++) {
-        if (A[i] + 0 > B[i] + 0) exit 0
-        if (A[i] + 0 < B[i] + 0) exit 1
-      }
-      exit 0
-    }'
-  }
-  if [ -z "$want" ] || [ -z "$got" ] || ! version_ge "$got" "$want"; then
-    printf 'Go %s does not meet the go.mod floor %s\n' "$got" "$want" >&2
-    exit 1
+  if [ -z "${APEX_TEST_DATABASE_URL:-}" ]; then
+    printf 'note: APEX_TEST_DATABASE_URL is unset; the PostgreSQL archive test will be skipped\n'
   fi
 
-  if [ -z "${APEX_PG_DSN:-}" ]; then
-    printf 'note: APEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
+  run_step "cargo check" cargo check --workspace --tests
+  run_step "core crate tests" cargo test \
+    -p apex-cli \
+    -p apex-llmrec \
+    -p apex-agent \
+    -p apex-support \
+    -p apex-traffic \
+    -p apex-mcp-bridge \
+    -p apex-mcphttp
+  run_step "apex-server lib tests" cargo test -p apex-server --lib
+  if [ -n "${APEX_TEST_DATABASE_URL:-}" ]; then
+    run_step "apex-server PostgreSQL archive test" \
+      cargo test -p apex-server --test pg_server task_archive_file_
   fi
-
-  check_gofmt() {
-    local -a files=()
-    local out
-    mapfile -t files < <(git ls-files '*.go')
-    if [ "${#files[@]}" -eq 0 ]; then
-      return 0
-    fi
-    out=$(gofmt -l "${files[@]}")
-    if [ -n "$out" ]; then
-      printf 'gofmt required:\n%s\n' "$out"
-      return 1
-    fi
-  }
-
-  run_step "gofmt" check_gofmt
-  run_step "go build" go build ./...
-  run_step "go vet" go vet ./...
-  run_step "go test -p 1" go test -p 1 ./...
+  run_step "HTTP goal flow tests" cargo test -p apex-server --test http_goal_flow
 
   if [ "$SECURITY" -eq 1 ]; then
-    require_cmd govulncheck
-    run_step "govulncheck" govulncheck ./...
+    require_cmd cargo-audit
+    run_step "cargo audit" cargo audit
   fi
 
   if [ "$FULL" -eq 1 ]; then
-    RACE_PKGS=(
-      ./agent ./cmd/apex ./config ./db ./evidence ./guard
-      ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
-      ./sidequestion ./traffic ./traffic/rewrite
-    )
-    run_step "go test -race -p 1" go test -race -p 1 "${RACE_PKGS[@]}"
+    run_step "workspace tests" cargo test --workspace
   fi
 fi
 
 if want_web; then
   require_cmd npm
-  require_cmd npx
+  require_cmd node
 
   if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; then
     run_step "npm ci" npm --prefix web ci
   fi
+  run_step "web i18n check" bash -c 'cd web && node scripts/check-i18n.mjs'
+  run_step "web script tests" bash -c 'cd web && node --test scripts/*.test.mjs'
+  run_step "web source tests" bash -c \
+    'cd web && mapfile -t t < <(find src -name "*.test.mjs" | sort) && node --import ./scripts/register-alias.mjs --test "${t[@]}"'
+  run_step "next typegen" bash -c 'cd web && npx next typegen'
   run_step "tsc --noEmit" bash -c 'cd web && npx tsc --noEmit'
-  run_step "web navigation tests" bash -c 'cd web && npm run test:navigation'
-  run_step "web reducer tests" bash -c 'cd web && npm run test:reducers'
-  run_step "web polling tests" bash -c 'cd web && npm run test:polling'
-  run_step "web replay tests" bash -c 'cd web && npm run test:replay'
-  run_step "web upload tests" bash -c 'cd web && npm run test:upload'
-  run_step "web traffic stream tests" bash -c 'cd web && npm run test:traffic-stream'
   if [ "$FULL" -eq 1 ]; then
     run_step "web static build" bash -c 'cd web && npm run build:static'
   fi
 fi
 
-# The shell/python checks are part of neither --go-only nor --web-only: they
+# The shell/python checks are part of neither --rust-only nor --web-only: they
 # are cheap and guard the install/update path used by every deployment.
-if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
+if [ "$RUST_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   require_cmd python3
   if command -v shellcheck >/dev/null 2>&1; then
     run_step "shellcheck" shellcheck -S warning \
       install.sh update.sh start.sh scripts/backup.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
-      scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
-      scripts/test-bot-context.sh scripts/test-docker-sock.sh
+      scripts/test-extract-changelog-section.sh \
+      scripts/test-docker-sock.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
   run_step "posture check" python3 scripts/posture_check_test.py
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
-  run_step "bot context tests" bash scripts/test-bot-context.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
 fi
 
