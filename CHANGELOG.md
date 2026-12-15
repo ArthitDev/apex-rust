@@ -4,7 +4,23 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-15
+
+### Fixed
+
+- **The new source-surface and semantic-memory agent tools are registered in apex-server.** `ingest_source_routes`, `correlate_code_traffic`, and `recall_similar_memory` are now seeded into the `tools` table for `planner` and `worker` and implemented as server-backed adapters in `crates/apex-server/src/agent_tools.rs`: `ingest_source_routes` scans confined source paths, upserts the extracted routes into `source_routes`, and records deduplicated route facts; `correlate_code_traffic` returns the white-box/live diff; `recall_similar_memory` searches cross-task memory with `LocalHashEmbedder`.
+- **`schema.sql` includes the latest memory and source-surface tables.** `semantic_memory_entries` (with its GIN and kind/task/time indexes) and `source_routes` (with the unique identity and lookup indexes) mirror migrations `0033` and `0034` so a fresh schema-only setup matches the migrations.
+- **All Rust build stages pin their base image digest.** The five `rust:1-bookworm` build stages (`Dockerfile`, `.egress-proxy`, `.mcp-rea`, `.runner`, `.worker`) now use `@sha256:…`, so `scripts/verify-roadmap.mjs --mode repo` passes.
+
+### Security
+
+- **Embedding endpoints may only use `http` or `https`.** `validate_embedding_endpoint_url_with` now rejects other schemes (`ftp`, `file`, `gopher`, `ws`, …) for both the configured endpoint and redirect targets, matching the LLM probe policy.
+
 ## [0.9.0] - 2026-12-15
+
+### Breaking Changes
+
+- **Proxy pool checks now enforce the private-address allowlist.** `POST /api/proxy-pool/{id}/check` refuses proxies hosted on loopback, RFC 1918, link-local or other non-public addresses unless the proxy `host` or `host:port` is listed in `APEX_LLM_PRIVATE_ENDPOINTS`; previously these checks connected. Existing private proxies need to be allowlisted, otherwise the check returns `"proxy address is not allowed"` (see Security below).
 
 ### Added
 
@@ -12,6 +28,14 @@ All notable changes to this project are documented in this file. The format is b
 - **Cross-Task Semantic Memory (standard PostgreSQL 16 + optional `pgvector`, SSRF-safe embedder, and Web UI).** Migration `0033_semantic_memory.sql` and `crates/apex-db/src/semantic_memory.rs` persist deduplicated cross-task lessons, confirmed findings, and Dreamer batches using standard PostgreSQL `REAL[]` arrays plus hybrid vector/lexical ranking (no mandatory `pgvector` extension). `crates/apex-agent/src/semantic_memory.rs` provides a zero-cost deterministic `LocalHashEmbedder` alongside an opt-in `RemoteOpenAiEmbedder` guarded by `apex-sandbox` SSRF/dial-time DNS rebinding checks. `crates/apex-server/src/handlers/memory.rs` wires `/api/memory/search`, `/api/memory/stats`, `/api/memory/index-task/{id}`, and `/api/memory/{id}`, and `/system/memory` (`web/src/components/semantic-memory-panel.tsx`) provides search, stats, task indexing, and deletion across all 7 locales.
 - **Unified White-Box ↔ Live Traffic Surface Correlation.** Migration `0034_asset_source_provenance.sql` and `crates/apex-db/src/source_surface.rs` persist normalized source-code routes and correlate them against `apex-traffic` live endpoints (`matched`, `code_only` blind spots, `traffic_only` shadow endpoints, and `coverage_ratio`). `crates/apex-agent/src/source_surface.rs` adds a multi-framework static route extractor (Express/Fastify/Koa/Hono, Next.js, FastAPI/Flask, Axum/Actix, Gin/Echo/Fiber/net-http, Spring Boot) plus untrusted `ingest_source_routes` / `correlate_code_traffic` tools. `crates/apex-server/src/handlers/source_surface.rs` exposes `/api/tasks/{id}/source-routes` and `/api/tasks/{id}/source-surface-diff`, `skills/codeaudit/SKILL.md` documents the correlation workflow, and the task detail UI (`web/src/components/source-surface-diff-panel.tsx`) renders the diff and JSON import drawer across all 7 locales.
 - **All-in-One Quickstart, bilingual guides, and roadmap verification suite.** Added digest-pinned `docker-compose.quickstart.yml`, `deploy/docker/Dockerfile.demo-target`, and `scripts/quickstart.sh` (loopback-bound, random `.env.quickstart` secrets, optional `--ollama` and `--demo-target` profiles), bilingual documentation (`docs/integrations/ci-cd-sarif*.md`, `docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md`, `docs/operations/quickstart.th.md`, plus updated READMEs/indexes/parity docs), and `scripts/verify-roadmap.mjs` / `scripts/verify-roadmap.sh`.
+
+### Changed
+
+- **Traditional Chinese (`zh-TW`) terminology polish.** 118 values were adjusted after the initial `s2twp` conversion so Taiwan software usage is consistent (for example `設定`, `網域`, `範本`, `本機`, `指令`); values identical to Simplified Chinese are now only characters written the same way in both scripts, plus intentional technical and internal enum terms.
+
+### Fixed
+
+- **Semantic memory and source-surface panels match the backend API contracts.** The `/system/memory` screen no longer sends an empty search or reads the wrong result/embedding-stat fields, and the source-surface diff panel now supplies the required host and reads `matched`, `traffic_only`, and import counts from the fields the API actually returns; frontend API contract tests cover both response shapes.
 
 ### Security
 
@@ -1532,7 +1556,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/dek1billiontoken/apex/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/dek1billiontoken/apex/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/dek1billiontoken/apex/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/dek1billiontoken/apex/compare/v0.8.0...v0.8.1
