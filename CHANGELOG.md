@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 
 - **SARIF 2.1.0 findings export, headless `apex scan` CI/CD mode, and reusable GitHub Action.** `crates/apex-report/src/sarif.rs` adds deterministic SARIF 2.1.0 export (`findings_sarif`, `findings_sarif_json`) with GitHub Code Scanning `security-severity` scores, CWE/CAPEC/WSTG tags, and SHA-256 `partialFingerprints`. `GET /api/exploration/findings/export?format=sarif` serves `application/sarif+json` in `crates/apex-server/src/handlers/exploration.rs`, `web/` exposes SARIF in the findings export dialog across all 7 locales, `crates/apex-cli/src/scan.rs` adds the one-shot `apex scan` CI subcommand (`--server`, `--target`, `--repo`, `--format`, `--fail-on`, `--turbo`, exit codes `0`/`1`/`2`), and `deploy/github-action/action.yml` wraps `apex scan` + SARIF upload without shell interpolation of untrusted inputs.
@@ -1530,7 +1532,11 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/dek1billiontoken/apex/compare/v0.8.2...v0.9.0
+[0.8.2]: https://github.com/dek1billiontoken/apex/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/dek1billiontoken/apex/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/dek1billiontoken/apex/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/dek1billiontoken/apex/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/dek1billiontoken/apex/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/dek1billiontoken/apex/compare/v0.5.1...v0.6.0
