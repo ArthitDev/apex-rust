@@ -1,0 +1,162 @@
+name: 'APEX Security Scan'
+description: 'Run an APEX authorized security scan and upload SARIF 2.1.0 results to GitHub Code Scanning.'
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  server-url:
+    description: 'Base URL of the APEX server.'
+    required: true
+  api-token:
+    description: 'APEX API token. Exported as APEX_API_TOKEN and never passed on the command line.'
+    required: true
+  target:
+    description: 'Authorization scope / target identifier for the scan.'
+    required: true
+  repo-path:
+    description: 'Path to the repository to analyse.'
+    required: false
+    default: '.'
+  goal:
+    description: 'Optional plain-language goal for the scan.'
+    required: false
+    default: ''
+  format:
+    description: 'Output format passed to --format.'
+    required: false
+    default: 'sarif'
+  output-file:
+    description: 'Path where the SARIF report will be written.'
+    required: false
+    default: 'apex-results.sarif'
+  fail-on:
+    description: 'Minimum severity that causes `apex scan` to exit with code 2.'
+    required: false
+    default: 'high'
+  timeout:
+    description: 'Scan timeout in seconds (--timeout).'
+    required: false
+    default: '1800'
+  poll-interval:
+    description: 'Optional polling interval in seconds (--poll-interval). Omitted when empty.'
+    required: false
+    default: ''
+  turbo:
+    description: 'Enable turbo mode (--turbo). Use "false" to disable.'
+    required: false
+    default: 'true'
+  upload-sarif:
+    description: 'Upload the SARIF report to GitHub Code Scanning.'
+    required: false
+    default: 'true'
+  apex-binary:
+    description: 'Path or name of the apex CLI binary.'
+    required: false
+    default: 'apex'
+
+outputs:
+  report-file:
+    description: 'Path to the generated SARIF report.'
+    value: ${{ steps.scan.outputs.report-file }}
+  exit-code:
+    description: 'Exit code returned by `apex scan` (0 pass, 2 findings at/above threshold, 1 error).'
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run APEX scan
+      id: scan
+      shell: bash
+      env:
+        APEX_API_TOKEN: ${{ inputs.api-token }}
+        APEX_SERVER_URL: ${{ inputs.server-url }}
+        APEX_TARGET: ${{ inputs.target }}
+        APEX_REPO_PATH: ${{ inputs.repo-path }}
+        APEX_GOAL: ${{ inputs.goal }}
+        APEX_FORMAT: ${{ inputs.format }}
+        APEX_OUTPUT_FILE: ${{ inputs.output-file }}
+        APEX_FAIL_ON: ${{ inputs.fail-on }}
+        APEX_TIMEOUT: ${{ inputs.timeout }}
+        APEX_POLL_INTERVAL: ${{ inputs.poll-interval }}
+        APEX_TURBO: ${{ inputs.turbo }}
+        APEX_BINARY: ${{ inputs.apex-binary }}
+      run: |
+        set -uo pipefail
+
+        args=(
+          --server "$APEX_SERVER_URL"
+          --target "$APEX_TARGET"
+          --repo "$APEX_REPO_PATH"
+          --format "$APEX_FORMAT"
+          --output "$APEX_OUTPUT_FILE"
+          --fail-on "$APEX_FAIL_ON"
+          --timeout "$APEX_TIMEOUT"
+        )
+
+        if [ -n "${APEX_GOAL:-}" ]; then
+          args+=(--goal "$APEX_GOAL")
+        fi
+        if [ -n "${APEX_POLL_INTERVAL:-}" ]; then
+          args+=(--poll-interval "$APEX_POLL_INTERVAL")
+        fi
+
+        case "${APEX_TURBO:-}" in
+          true|1|yes) args+=(--turbo) ;;
+          false|0|no|'') ;;
+          *)
+            echo "::error::Input 'turbo' must be true or false (got: ${APEX_TURBO})."
+            exit 1
+            ;;
+        esac
+
+        output_dir="$(dirname "$APEX_OUTPUT_FILE")"
+        if [ -n "$output_dir" ] && [ "$output_dir" != "." ]; then
+          mkdir -p "$output_dir"
+        fi
+
+        exit_code=0
+        "$APEX_BINARY" scan "${args[@]}" || exit_code=$?
+
+        echo "exit-code=${exit_code}" >> "$GITHUB_OUTPUT"
+        echo "report-file=${APEX_OUTPUT_FILE}" >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - name: Check SARIF report exists
+      id: report
+      if: always() && inputs.upload-sarif == 'true'
+      shell: bash
+      env:
+        APEX_OUTPUT_FILE: ${{ inputs.output-file }}
+      run: |
+        if [ -f "$APEX_OUTPUT_FILE" ]; then
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::APEX SARIF report not found at '$APEX_OUTPUT_FILE'; skipping upload."
+        fi
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.report.outputs.exists == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.report-file }}
+        category: apex-scan
+
+    - name: Propagate APEX scan exit code
+      if: always()
+      shell: bash
+      env:
+        APEX_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        exit_code="${APEX_EXIT_CODE:-1}"
+        if [ "$exit_code" -eq 0 ]; then
+          exit 0
+        fi
+        if [ "$exit_code" -eq 2 ]; then
+          echo "::error::APEX scan exited with code 2: findings at or above the fail-on threshold."
+        else
+          echo "::error::APEX scan exited with code ${exit_code}: scan failed."
+        fi
+        exit "$exit_code"

@@ -109,12 +109,22 @@ python scripts/benchmark/report-ui/compare.py --summary scripts/benchmark/report
 
 </details>
 
+## ความสามารถและคู่มือ
+
+- **SARIF 2.1.0 และ CI/CD (`apex scan`):** ส่งออก Findings เป็น SARIF 2.1.0 ผ่าน `crates/apex-report/src/sarif.rs` และ `GET /api/exploration/findings/export?format=sarif` รวมถึงปุ่มส่งออก SARIF บนแดชบอร์ด คำสั่ง `apex scan` (`crates/apex-cli/src/scan.rs`) และ GitHub Action ใน `deploy/github-action/action.yml` ใช้รัน APEX ใน Pipeline ได้ ดูรายละเอียดใน[คู่มือ CI/CD และ SARIF](docs/integrations/ci-cd-sarif.th.md) ([English](docs/integrations/ci-cd-sarif.md))
+- **Semantic Memory ข้าม Task:** เก็บความรู้และข้อค้นพบข้ามงานในตาราง `semantic_memory` (`crates/apex-db/migrations/0033_semantic_memory.sql`, `crates/apex-db/src/semantic_memory.rs`, `crates/apex-agent/src/semantic_memory.rs`) โดยแผง Semantic Memory บนแดชบอร์ดเรียก `/api/memory/search`, `/api/memory/index-task/{id}`, `/api/memory/stats` และ `/api/memory/{id}` (`crates/apex-server/src/handlers/memory.rs`) ดู[คู่มือ Semantic Memory และ White-Box](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md)
+- **เชื่อมโยง White-Box กับทราฟฟิกจริง:** เทียบ Source routes กับทราฟฟิกที่บันทึกไว้ด้วยข้อมูล Provenance จาก `crates/apex-db/migrations/0034_asset_source_provenance.sql`, `crates/apex-db/src/source_surface.rs`, `crates/apex-agent/src/source_surface.rs` และ `crates/apex-server/src/handlers/source_surface.rs` (`/api/tasks/{id}/source-routes`, `/api/tasks/{id}/source-surface-diff`) พร้อมแผง Source-Surface Diff บนแดชบอร์ดและ `skills/codeaudit/SKILL.md` ที่อัปเกรดแล้ว ดู[คู่มือ Semantic Memory และ White-Box](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md)
+- **Quickstart แบบ All-in-One:** เริ่มระบบครบชุดด้วย `docker-compose.quickstart.yml` และ `scripts/quickstart.sh` ดู[คู่มือ Quickstart](docs/operations/quickstart.th.md)
+
 ## แผนที่โค้ดและเอกสาร
 
 | ส่วนที่สนใจ | จุดเริ่มต้น |
 | --- | --- |
 | สถาปัตยกรรมและข้อมูล | [คู่มือสถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md) · [โครงสร้าง PostgreSQL](crates/apex-db/schema.sql) |
 | การเก็บและกู้คืนงาน | [ตัวจัดการงาน](crates/apex-server/src/task_archives.rs) · [การจัดการไฟล์](crates/apex-server/src/task_archives/workspace.rs) · [Object Storage](crates/apex-archivestore) |
+| SARIF และ CI/CD | [ตัวส่งออก SARIF](crates/apex-report/src/sarif.rs) · [`apex scan`](crates/apex-cli/src/scan.rs) · [GitHub Action](deploy/github-action/action.yml) · [คู่มือ (TH)](docs/integrations/ci-cd-sarif.th.md) · [คู่มือ (EN)](docs/integrations/ci-cd-sarif.md) |
+| Semantic Memory และ Source Surface | [Memory store](crates/apex-db/src/semantic_memory.rs) · [Module](crates/apex-agent/src/semantic_memory.rs) · [Memory API](crates/apex-server/src/handlers/memory.rs) · [Source Surface API](crates/apex-server/src/handlers/source_surface.rs) · [คู่มือ](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md) |
+| Quickstart | [Docker Compose](docker-compose.quickstart.yml) · [สคริปต์](scripts/quickstart.sh) · [คู่มือ](docs/operations/quickstart.th.md) |
 | แดชบอร์ดและ API | [โค้ดหน้าเว็บ](web/src) · [ตัวแปลงคำตอบจาก API](web/src/lib/api-compat.ts) · [รายงานตรวจ API](docs/architecture/FRONTEND_PARITY_REPORT.md) |
 | การทดสอบ | [PostgreSQL](crates/apex-server/tests/pg_server.rs) · [เบราว์เซอร์](web/e2e) · [ขั้นตอน CI](.github/workflows/ci.yml) |
 

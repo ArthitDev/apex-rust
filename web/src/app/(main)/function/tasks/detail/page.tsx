@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { SourceSurfaceDiffPanel } from "@/components/source-surface-diff-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -79,6 +80,7 @@ const TABS = [
   { value: "credentials", label: t("Credentials") },
   { value: "coverage", label: t("Asset coverage") },
   { value: "frontier", label: t("Coverage frontier") },
+  { value: "surface", label: t("Surface correlation") },
   { value: "intercept", label: t("Interception approval") },
   { value: "lessons", label: t("Lessons") },
   { value: "report", label: t("Report") },
@@ -584,6 +586,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="frontier" className="mt-0">
           <CoverageFrontierTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="surface" className="mt-0">
+          <SourceSurfaceDiffPanel taskId={id} />
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />

@@ -790,6 +790,11 @@ pub async fn findings_export(
             body.push(b'\n');
             download_response("application/json; charset=utf-8", &format!("findings-{stamp}.json"), body)
         }
+        "sarif" => download_response(
+            "application/sarif+json; charset=utf-8",
+            &format!("findings-{stamp}.sarif"),
+            apex_report::findings_sarif(&report_rows(&fs), now),
+        ),
         other => Err(ApiError::bad_request(format!("bad format: {other}"))),
     }
 }

@@ -19,7 +19,7 @@ Anchors ผูก Finding เข้ากับ Assets ที่ใช้พิ�
 
 | แพ็กเกจ / Crate | ความรับผิดชอบ | หมายเหตุ |
 | :--- | :--- | :--- |
-| `crates/apex-cli` (bin `apex`) | จุดเริ่มต้นของ Process | Flags (`-addr`, `-data`, `-proxy`), Startup config snapshot, Signal handling, Graceful drain |
+| `crates/apex-cli` (bin `apex`) | จุดเริ่มต้นของ Process | Flags (`-addr`, `-data`, `-proxy`), คำสั่ง `apex scan` (`crates/apex-cli/src/scan.rs`), Startup config snapshot, Signal handling, Graceful drain |
 | `crates/apex-config` | อ่านไฟล์ Config + Env | `path`, `load`, `postgres_dsn`, `skill_dir`, `key_dir`, `redact` (Env ชนะไฟล์) |
 | `crates/apex-db` | Persistence ทั้งหมด | `DB`, Stores ที่เป็นอิสระจาก Manager; คอลัมน์ลับเข้ารหัส AES-256-GCM ใน `crates/apex-db/src/secrets.rs` |
 | `crates/apex-agent` | บทบาท LLM และเครื่องมือ | `goals`, `planner`, `worker`, `mainagent`, `retester`; `ToolSet` ใน `tools.rs`; `toolcatalog.rs` |
@@ -32,7 +32,7 @@ Anchors ผูก Finding เข้ากับ Assets ที่ใช้พิ�
 | `llmpool` / `llmrec` | Provider pool / Recorder | การหมุนเวียน (Rotation), Health, Usage + การบันทึก Wire ดิบ |
 | `mcphttp` (`apex-mcphttp`) | MCP client | HTTP/SSE transport สำหรับ Remote MCP servers |
 | `notify` (`apex-notify`) | การแจ้งเตือนขาออก | Email, Webhook, Telegram, Slack, Feishu, DingTalk, WeCom พร้อม Masking และ SSRF guards |
-| `report` (`apex-report`) | สร้างรายงาน | ส่งออก Findings เป็น Markdown, CSV และ JSON |
+| `report` (`apex-report`) | สร้างรายงาน | ส่งออก Findings เป็น Markdown, CSV, JSON และ SARIF 2.1.0 (`crates/apex-report/src/sarif.rs`) |
 | `sidequestion` | ระบบถามแทรก `/btw` | ถาม Operator ระหว่างรันหรือถามแทรกจาก Context Snapshot |
 | `skills/` | นิยามสกิล | หนึ่ง `SKILL.md` ต่อหนึ่งโฟลเดอร์ย่อย โหลดจาก `SkillDir()` |
 
@@ -71,3 +71,12 @@ Frontend อยู่ใน `web/` (Next.js 16, React 19) และ build เป
 - **ADR-001 — Nonce-tagged untrusted output:** ครอบผลลัพธ์เครื่องมือด้วย Nonce ประจำรอบ แทนการไว้ใจให้โมเดลแยกแยะคำสั่งกับข้อมูลเอง
 - **ADR-002 — Pin at dial time:** การตรวจ URL อย่างเดียวไม่พอเพราะ DNS อาจเปลี่ยนระหว่าง Hook กับการเชื่อมต่อจริง จึงต้อง Resolve ใหม่และเชื่อมต่อเฉพาะ IP ที่เทียบแล้ว
 - **ADR-003 — AES-GCM with per-column AAD:** ผูก Ciphertext เข้ากับชื่อตารางและคอลัมน์ เพื่อไม่ให้ย้ายค่าเข้ารหัสข้ามฟิลด์ได้
+
+## 7. ความสามารถเพิ่มเติม (SARIF/CI-CD, Semantic Memory, White-Box Correlation, Quickstart)
+
+| ความสามารถ | ส่วนประกอบหลัก |
+| :--- | :--- |
+| **SARIF 2.1.0 และ CI/CD** | `crates/apex-report/src/sarif.rs` สร้าง SARIF ผ่าน `GET /api/exploration/findings/export?format=sarif` และปุ่มส่งออกบนแดชบอร์ด; `crates/apex-cli/src/scan.rs` (`apex scan`) และ `deploy/github-action/action.yml` รัน APEX ใน Pipeline ดู [`docs/integrations/ci-cd-sarif.md`](../integrations/ci-cd-sarif.md) และ [`docs/integrations/ci-cd-sarif.th.md`](../integrations/ci-cd-sarif.th.md) |
+| **Semantic Memory ข้าม Task** | ตาราง `semantic_memory` ใน `crates/apex-db/migrations/0033_semantic_memory.sql`, โค้ด `crates/apex-db/src/semantic_memory.rs` และ `crates/apex-agent/src/semantic_memory.rs`; API `/api/memory/search`, `/api/memory/index-task/{id}`, `/api/memory/stats`, `/api/memory/{id}` (`crates/apex-server/src/handlers/memory.rs`) และแผง Semantic Memory บนแดชบอร์ด |
+| **White-Box ↔ Live Traffic Correlation** | Provenance ของ Asset ใน `crates/apex-db/migrations/0034_asset_source_provenance.sql`; `crates/apex-db/src/source_surface.rs`, `crates/apex-agent/src/source_surface.rs`, `crates/apex-server/src/handlers/source_surface.rs` (`/api/tasks/{id}/source-routes`, `/api/tasks/{id}/source-surface-diff`); แผง Source-Surface Diff บนแดชบอร์ด และ `skills/codeaudit/SKILL.md` ที่อัปเกรดแล้ว ดู [`docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md`](SEMANTIC_MEMORY_AND_WHITEBOX.th.md) |
+| **All-in-One Quickstart** | `docker-compose.quickstart.yml` และ `scripts/quickstart.sh` ดู [`docs/operations/quickstart.th.md`](../operations/quickstart.th.md) |

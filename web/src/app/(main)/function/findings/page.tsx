@@ -1429,6 +1429,9 @@ export default function FindingsPage() {
                 <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-json" value="json" /> JSON (.json)
                 </label>
+                <label htmlFor="export-format-sarif" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-sarif" value="sarif" /> {t("SARIF 2.1.0 (.sarif)")}
+                </label>
               </RadioGroup>
             </div>
           </div>

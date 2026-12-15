@@ -1,0 +1,44 @@
+name: APEX Security Scan
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Authorization scope / target identifier'
+        required: false
+        default: ''
+      goal:
+        description: 'Optional scan goal'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: apex-security-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apex-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run APEX security scan
+        uses: ./deploy/github-action
+        with:
+          server-url: ${{ vars.APEX_SERVER_URL }}
+          api-token: ${{ secrets.APEX_API_TOKEN }}
+          target: ${{ inputs.target || vars.APEX_TARGET }}
+          repo-path: .
+          goal: ${{ inputs.goal }}
+          format: sarif
+          output-file: apex-results.sarif
+          fail-on: high
+          timeout: '1800'
+          turbo: 'true'
+          upload-sarif: 'true'

@@ -1,3 +1,5 @@
+mod scan;
+
 use serde::Serialize;
 use std::env;
 use std::fs;
@@ -34,6 +36,11 @@ const BANNER: &str = r#"
 
 const USAGE: &str = "\
 Usage: apex [flags]
+       apex scan [flags]
+
+Subcommands:
+  scan
+        run a headless CI/CD security scan against an APEX server (see `apex scan --help`)
 
 Flags:
   -addr string
@@ -356,6 +363,9 @@ fn print_banner(addr: &str) {
 async fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     run_exec_shim_if_requested(&raw_args);
+    if raw_args.get(1).map(|s| s.as_str()) == Some("scan") {
+        return scan::run_cli(&raw_args[1..]).await;
+    }
     seal_process_env();
 
     let cfg = match parse_args(&raw_args) {

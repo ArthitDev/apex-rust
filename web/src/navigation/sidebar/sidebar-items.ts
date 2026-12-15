@@ -6,6 +6,7 @@ import {
   Brain,
   Bug,
   ClipboardList,
+  Database,
   FolderOpen,
   FolderSync,
   Globe,
@@ -105,6 +106,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
       { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
       { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
+      { id: "memory", title: t("Semantic Memory"), url: "/system/memory", icon: Database },
     ],
   },
   {

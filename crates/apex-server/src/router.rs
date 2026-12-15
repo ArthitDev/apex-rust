@@ -9,8 +9,8 @@ use crate::chatbridge_api;
 use crate::chatupload;
 use crate::conversations;
 use crate::handlers::{
-    agents, assets, chat, coverage_frontier, exploration, intercept, llm, security, settings, tasks,
-    traffic, workspace,
+    agents, assets, chat, coverage_frontier, exploration, intercept, llm, memory, security,
+    settings, source_surface, tasks, traffic, workspace,
 };
 use crate::middleware::{cors_mw, no_store_mw, require_auth_mw, security_headers_mw};
 use crate::perm::{Perm, RoutePerms};
@@ -353,6 +353,16 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/security/policy-bundles/{id}/rollback", post(security::rollback_policy_bundle_handler), Perm::Authenticated, "POST /api/security/policy-bundles/{id}/rollback");
     api = reg!(api, "/api/security/policy-bundles/diff", get(security::diff_policy_bundles_handler), Perm::Authenticated, "GET /api/security/policy-bundles/diff");
     api = reg!(api, "/api/security/policy-bundles/keys/rotate", post(security::rotate_policy_key_handler), Perm::Authenticated, "POST /api/security/policy-bundles/keys/rotate");
+
+    // Cross-Task Semantic Memory
+    api = reg!(api, "/api/memory/search", get(memory::search_memory), Perm::Authenticated, "GET /api/memory/search");
+    api = reg!(api, "/api/memory/stats", get(memory::get_memory_stats), Perm::Authenticated, "GET /api/memory/stats");
+    api = reg!(api, "/api/memory/index-task/{id}", post(memory::index_task_memory), Perm::Authenticated, "POST /api/memory/index-task/{id}");
+    api = reg!(api, "/api/memory/{id}", delete(memory::delete_memory_entry), Perm::Authenticated, "DELETE /api/memory/{id}");
+
+    // White-Box Source Surface Correlation
+    api = reg!(api, "/api/tasks/{id}/source-routes", get(source_surface::list_source_routes).post(source_surface::ingest_source_routes), Perm::Authenticated, "ANY /api/tasks/{id}/source-routes");
+    api = reg!(api, "/api/tasks/{id}/source-surface-diff", get(source_surface::get_source_surface_diff), Perm::Authenticated, "GET /api/tasks/{id}/source-surface-diff");
 
     let secured_api = api
         .layer(middleware::from_fn_with_state(srv.clone(), require_auth_mw))

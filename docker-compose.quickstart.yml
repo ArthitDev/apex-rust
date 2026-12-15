@@ -1,0 +1,196 @@
+# All-in-one quickstart for APEX: PostgreSQL + sandbox runner + panel, built
+# locally from this repository. Manage it through scripts/quickstart.sh (which
+# generates .env.quickstart and passes it via --env-file):
+#
+#   scripts/quickstart.sh                    # generate secrets, build, start
+#   scripts/quickstart.sh --ollama           # ...and wire a local Ollama
+#   scripts/quickstart.sh --demo-target      # ...plus the local sandbox-lab target
+#   scripts/quickstart.sh --down             # stop and remove the stack
+#
+# Every remote image is pinned by SHA-256 digest (AGENTS.md); apex, apex-runner
+# and the demo target are built locally and never pulled from a registry. Exposed
+# ports bind 127.0.0.1 only (never 0.0.0.0).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-apex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/quickstart.sh to generate .env.quickstart}
+      POSTGRES_DB: ${POSTGRES_DB:-apex}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    security_opt:
+      - "no-new-privileges:true"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-apex} -d ${POSTGRES_DB:-apex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+    restart: unless-stopped
+
+  apex-runner:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.runner
+      args:
+        APEX_VERSION: ${APEX_VERSION:-dev}
+    image: apex-runner:local
+    security_opt:
+      - "no-new-privileges:true"
+    networks:
+      - runner-net
+    volumes:
+      - ${APEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./data/tasks:/app/data/tasks
+      - ./data/egress-audit:/app/data/egress-audit
+    environment:
+      DOCKER_SOCK: /var/run/docker.sock
+      APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Run scripts/quickstart.sh to generate .env.quickstart}
+      APEX_WORKER_IMAGE: ${APEX_WORKER_IMAGE:-apex-worker:local}
+      APEX_EGRESS_PROXY_IMAGE: ${APEX_EGRESS_PROXY_IMAGE:-apex-egress-proxy:local}
+      APEX_WORKSPACE_ROOT: /app/data/tasks
+      APEX_HOST_WORKSPACE_ROOT: ${APEX_HOST_WORKSPACE_ROOT:-./data/tasks}
+      APEX_AUDIT_ROOT: /app/data/egress-audit
+      APEX_HOST_AUDIT_ROOT: ${APEX_HOST_AUDIT_ROOT:-./data/egress-audit}
+      APEX_TASK_NET_PREFIX: ${APEX_TASK_NET_PREFIX:-apex-task-}
+      APEX_EGRESS_NET: ${APEX_EGRESS_NET:-egress-net}
+      APEX_TASK_DNS: ${APEX_TASK_DNS:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$APEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+    restart: unless-stopped
+
+  apex:
+    build:
+      context: .
+      args:
+        APEX_VERSION: ${APEX_VERSION:-dev}
+        APEX_REVISION: ${APEX_REVISION:-}
+    command: ["-addr", "0.0.0.0:8787", "-proxy", "0.0.0.0:8788"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    image: apex:local
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      apex-runner:
+        condition: service_healthy
+    networks:
+      - default
+      - runner-net
+      # Attached so the panel can reach the opt-in demo-target on demo-net.
+      - demo-net
+    environment:
+      APEX_PG_HOST: postgres
+      APEX_PG_PORT: "5432"
+      APEX_PG_USER: ${POSTGRES_USER:-apex}
+      APEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/quickstart.sh to generate .env.quickstart}
+      APEX_PG_DBNAME: ${POSTGRES_DB:-apex}
+      APEX_PG_SSLMODE: disable
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      APEX_LLM_PROVIDER: ${APEX_LLM_PROVIDER:-}
+      APEX_LLM_MODEL: ${APEX_LLM_MODEL:-}
+      APEX_LLM_BASE_URL: ${APEX_LLM_BASE_URL:-}
+      APEX_LLM_PROXY: ${APEX_LLM_PROXY:-}
+      APEX_LLM_PRIVATE_ENDPOINTS: ${APEX_LLM_PRIVATE_ENDPOINTS:-}
+      APEX_JWT_KEY_DIR: /app/keys
+      APEX_SECRET_KEY: ${APEX_SECRET_KEY:-}
+      APEX_SETUP_TOKEN: ${APEX_SETUP_TOKEN:-}
+      APEX_TRUSTED_PROXIES: ${APEX_TRUSTED_PROXIES:-}
+      APEX_UNTRUSTED_BOUNDARY: ${APEX_UNTRUSTED_BOUNDARY:-}
+      APEX_UPDATE_CHECK: ${APEX_UPDATE_CHECK:-}
+      APEX_NOISE_PROFILE: ${APEX_NOISE_PROFILE:-}
+      APEX_TARGET_USER_AGENT: ${APEX_TARGET_USER_AGENT:-}
+      APEX_TASK_BUDGET_TOKENS: ${APEX_TASK_BUDGET_TOKENS:-}
+      APEX_TASK_BUDGET_TURNS: ${APEX_TASK_BUDGET_TURNS:-}
+      APEX_INTENT_BUDGET_TOKENS: ${APEX_INTENT_BUDGET_TOKENS:-}
+      APEX_INTENT_BUDGET_TURNS: ${APEX_INTENT_BUDGET_TURNS:-}
+      APEX_TAMPER_HOOKS_ENABLED: ${APEX_TAMPER_HOOKS_ENABLED:-}
+      APEX_WEBUI_DIR: /app/webui
+      APEX_SANDBOX: ${APEX_SANDBOX:-required}
+      APEX_RUNNER_URL: ${APEX_RUNNER_URL:-http://apex-runner:8789}
+      APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Run scripts/quickstart.sh to generate .env.quickstart}
+    ports:
+      - "${APEX_BIND_ADDR:-127.0.0.1}:8787:8787"
+      - "127.0.0.1:8788:8788"
+    volumes:
+      - ./data:/app/data
+      - ./keys:/app/keys
+      - ./skills:/app/skills
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------------
+  # LOCAL SANDBOX LAB — never a real assessment target.
+  # A throwaway HTTP server for practising APEX against a harmless local host.
+  # Built locally from a digest-pinned base, joined ONLY to the internal
+  # demo-net (no internet, no published host port) and reachable from the panel
+  # at http://demo-target:8080/. Opt in with scripts/quickstart.sh --demo-target
+  # (or --profile demo-target).
+  # ------------------------------------------------------------------------
+  demo-target:
+    profiles: ["demo-target"]
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.demo-target
+    image: apex-demo-target:local
+    security_opt:
+      - "no-new-privileges:true"
+    networks:
+      - demo-net
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+    restart: unless-stopped
+
+  # Pre-built worker + egress-proxy images the runner references by name. They
+  # are built (not run) via --profile build-only; scripts/quickstart.sh builds
+  # them automatically so the sandbox can actually run tasks.
+  apex-worker:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.worker
+    image: apex-worker:local
+    profiles: ["build-only"]
+
+  apex-egress-proxy:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.egress-proxy
+    image: apex-egress-proxy:local
+    profiles: ["build-only"]
+
+networks:
+  runner-net:
+    internal: true
+  egress-net:
+    name: ${APEX_EGRESS_NET:-egress-net}
+    driver: bridge
+  demo-net:
+    internal: true
+
+volumes:
+  pgdata:

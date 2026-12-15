@@ -109,12 +109,22 @@ python scripts/benchmark/report-ui/compare.py --summary scripts/benchmark/report
 
 </details>
 
+## Capabilities and guides
+
+- **SARIF 2.1.0 and CI/CD (`apex scan`):** Findings export as SARIF 2.1.0 through `crates/apex-report/src/sarif.rs` and `GET /api/exploration/findings/export?format=sarif`, also available from the dashboard. The `apex scan` command (`crates/apex-cli/src/scan.rs`) and the GitHub Action in `deploy/github-action/action.yml` run APEX in pipelines. See the [CI/CD and SARIF guides](docs/integrations/ci-cd-sarif.md) (English / [ไทย](docs/integrations/ci-cd-sarif.th.md)).
+- **Cross-task semantic memory:** Findings and knowledge persist in the `semantic_memory` tables (`crates/apex-db/migrations/0033_semantic_memory.sql`, `crates/apex-db/src/semantic_memory.rs`, `crates/apex-agent/src/semantic_memory.rs`). The dashboard Semantic Memory panel uses `/api/memory/search`, `/api/memory/index-task/{id}`, `/api/memory/stats` and `/api/memory/{id}` (`crates/apex-server/src/handlers/memory.rs`). See the [semantic memory and white-box guide](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md).
+- **White-box ↔ live traffic correlation:** Source routes are correlated with captured traffic using provenance added in `crates/apex-db/migrations/0034_asset_source_provenance.sql`, `crates/apex-db/src/source_surface.rs`, `crates/apex-agent/src/source_surface.rs` and `crates/apex-server/src/handlers/source_surface.rs` (`/api/tasks/{id}/source-routes`, `/api/tasks/{id}/source-surface-diff`). The dashboard Source-Surface Diff panel and the upgraded `skills/codeaudit/SKILL.md` expose the results. See the [semantic memory and white-box guide](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md).
+- **All-in-one quickstart:** Start a self-contained stack with `docker-compose.quickstart.yml` and `scripts/quickstart.sh`. See the [quickstart guide](docs/operations/quickstart.th.md).
+
 ## Code and documentation
 
 | Area | Entry point |
 | --- | --- |
 | Architecture and data model | [Architecture guide](docs/architecture/ARCHITECTURE.th.md) · [PostgreSQL schema](crates/apex-db/schema.sql) |
 | Archive lifecycle | [Job manager](crates/apex-server/src/task_archives.rs) · [File handling](crates/apex-server/src/task_archives/workspace.rs) · [Object storage](crates/apex-archivestore) |
+| SARIF and CI/CD | [SARIF exporter](crates/apex-report/src/sarif.rs) · [`apex scan`](crates/apex-cli/src/scan.rs) · [GitHub Action](deploy/github-action/action.yml) · [Guide (EN)](docs/integrations/ci-cd-sarif.md) · [Guide (TH)](docs/integrations/ci-cd-sarif.th.md) |
+| Semantic memory and source surface | [Memory store](crates/apex-db/src/semantic_memory.rs) · [Module](crates/apex-agent/src/semantic_memory.rs) · [Memory API](crates/apex-server/src/handlers/memory.rs) · [Source surface API](crates/apex-server/src/handlers/source_surface.rs) · [Guide](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md) |
+| Quickstart | [Docker Compose](docker-compose.quickstart.yml) · [Script](scripts/quickstart.sh) · [Guide](docs/operations/quickstart.th.md) |
 | Dashboard and API compatibility | [Web client](web/src) · [Response adapters](web/src/lib/api-compat.ts) · [API audit](docs/architecture/FRONTEND_PARITY_REPORT.md) |
 | Test coverage | [PostgreSQL tests](crates/apex-server/tests/pg_server.rs) · [Browser tests](web/e2e) · [CI workflow](.github/workflows/ci.yml) |
 

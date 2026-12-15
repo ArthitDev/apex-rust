@@ -1,5 +1,18 @@
 # Frontend-to-Backend API Parity Report (`web/` vs `crates/apex-server/`)
 
+## New Capabilities Audit (2026-12-15)
+
+Focused follow-up covering the four new APEX capabilities and their dashboard panels. Existing sections remain the historical audit snapshots.
+
+| Area | Client contract | Server source and observed shape | Parity |
+| --- | --- | --- | --- |
+| SARIF 2.1.0 export | Dashboard findings view triggers SARIF export; `web/src/lib/api.ts` requests `GET /api/exploration/findings/export?format=sarif` and downloads the SARIF 2.1.0 document. | `crates/apex-report/src/sarif.rs` builds SARIF 2.1.0; `crates/apex-server/src/handlers/exploration.rs` serves the `format=sarif` branch of `/api/exploration/findings/export`. | SARIF export endpoint and Web UI action align. |
+| Semantic Memory panel | Dashboard Semantic Memory panel calls `/api/memory/search`, `/api/memory/index-task/{id}`, `/api/memory/stats`, and `/api/memory/{id}` through `web/src/lib/api.ts`. | `crates/apex-server/src/handlers/memory.rs` mounts the four memory routes, backed by `crates/apex-db/src/semantic_memory.rs` and `crates/apex-agent/src/semantic_memory.rs` (migration `0033_semantic_memory.sql`). | Panel and API routes align. |
+| Source-Surface Diff panel | Dashboard Source-Surface Diff panel requests `/api/tasks/{id}/source-routes` and `/api/tasks/{id}/source-surface-diff` through `web/src/lib/api.ts`. | `crates/apex-server/src/handlers/source_surface.rs` serves both routes, backed by `crates/apex-db/src/source_surface.rs`, `crates/apex-agent/src/source_surface.rs`, and `0034_asset_source_provenance.sql`. | Panel and API routes align. |
+| All-in-one quickstart (non-UI) | No dashboard API calls; operators start the stack with `docker-compose.quickstart.yml` and `scripts/quickstart.sh`. | Quickstart compose file and script orchestrate the backend and dashboard together. | Documented in `docs/operations/quickstart.th.md`. |
+
+---
+
 ## Current Source Audit (`61c3ca8`, 2026-12-13)
 
 Focused follow-up for password change and task archive pagination/batch handling; the rest of this report remains the historical `c16be4f` snapshot.

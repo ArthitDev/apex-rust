@@ -85,7 +85,7 @@ export const EMPTY_STATS: FindingStats = {
 
 export type FindingSort = "severity" | "time";
 export type ExportScope = "filtered" | "all" | "selected";
-export type ExportFormat = "md-single" | "md-zip" | "csv" | "json";
+export type ExportFormat = "md-single" | "md-zip" | "csv" | "json" | "sarif";
 
 /** Finding filters shared by every view. */
 export type FindingsFilters = {

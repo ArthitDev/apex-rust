@@ -41,6 +41,8 @@
 | [`context-telemetry.th.md`](operations/context-telemetry.th.md) | ระบบเก็บข้อมูล Telemetry ของบริบท LLM |
 | [`maas-cache-affinity.th.md`](operations/maas-cache-affinity.th.md) | การจัดการ Cache affinity สำหรับ MaaS / LLM Providers |
 | [`turbo-and-dreamer.th.md`](operations/turbo-and-dreamer.th.md) | Turbo mode (อนุมัติ `ask` อัตโนมัติพร้อม Audit) และ Dreamer (รวบรวมความจำของ Task) |
+| [`quickstart.th.md`](operations/quickstart.th.md) | เริ่มต้นแบบ All-in-One ด้วย `docker-compose.quickstart.yml` และ `scripts/quickstart.sh` |
+| [`SEMANTIC_MEMORY_AND_WHITEBOX.th.md`](architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md) | Semantic Memory ข้าม Task (`crates/apex-db/src/semantic_memory.rs`, `crates/apex-agent/src/semantic_memory.rs`) และการเชื่อมโยง White-Box กับทราฟฟิกจริง (`crates/apex-agent/src/source_surface.rs`) |
 
 ---
 
@@ -83,6 +85,8 @@
 | [`browser-navigation.th.md`](integrations/browser-navigation.th.md) | การควบคุมเบราว์เซอร์และการสลับมือกับ Operator |
 | [`chat-bridge.th.md`](integrations/chat-bridge.th.md) | การเชื่อมต่อ Chat Bridge (เช่น Telegram) |
 | [`ghidra.th.md`](integrations/ghidra.th.md) | การวิเคราะห์ไบนารีด้วย Ghidra sidecar |
+| [`ci-cd-sarif.md`](integrations/ci-cd-sarif.md) | SARIF 2.1.0 export, `apex scan`, GitHub Action และ Webhook CI/CD (English) |
+| [`ci-cd-sarif.th.md`](integrations/ci-cd-sarif.th.md) | SARIF 2.1.0 export, `apex scan`, GitHub Action และ Webhook CI/CD (ไทย) |
 | [`rsi-lessons.th.md`](integrations/rsi-lessons.th.md) | การจัดการบทเรียน (Lessons) จากการทำงานของ Agent |
 | [`ai-pr-review-technology.th.md`](architecture/ai-pr-review-technology.th.md) | แนวคิดและเทคโนโลยี AI PR Review |
 

@@ -1,6 +1,7 @@
 pub mod findings;
 pub mod quality;
 pub mod report;
+pub mod sarif;
 
 pub use findings::{
     csv_cell, fenced_block, finding_filename, findings_csv, findings_markdown,
@@ -12,3 +13,4 @@ pub use quality::{
     Quality, REPORT_MAX_REPORT_BYTES,
 };
 pub use report::{markdown, severity_rank, Input, REPORT_MAX_GAPS};
+pub use sarif::{findings_sarif, findings_sarif_json};

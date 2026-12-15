@@ -21,6 +21,19 @@ Partition a large codebase by module or subgraph and hunt each partition separat
 
 Write the inventory to the work dir as an artifact. Every input must end the audit with an explicit disposition (traced to a sink, tested and safe, eliminated with evidence). Candidates are hypotheses, not findings; the inventory is the completeness artifact that proves nothing was silently dropped.
 
+## Phase 1.5: Live-Surface Correlation (White-Box ↔ Traffic)
+
+Pair the static route inventory with the live traffic surface so the hunt prioritizes the code paths that actually matter. This is a prioritization aid, never a gate: it does not remove a route from scope or manufacture a finding.
+
+1. **Record the inventory.** For each enumerated entry point (method + normalized route pattern + handler file:line), upsert a route via `ingest_source_routes` (`POST /api/tasks/{id}/source-routes`) with `repo_name` and the route fields (`file_path`, `line_number`, `http_method`, `route_pattern`, `handler_symbol`, `auth_middleware`, `params`, `asset_id`).
+2. **Correlate against live traffic.** Run `GET /api/tasks/{id}/source-surface-diff?host=<target>` to compare the stored routes with the recorded `traffic_surface(host, limit)`. The result splits into:
+   - `matched` — routes with live traffic (still audit them; they are exercised, not safe).
+   - `code_only` — routes present in source but with no observed live traffic: prioritize these, since they are the untested attack surface an attacker can reach without triggering existing monitors.
+   - `traffic_only` — live endpoints with no corresponding source route: shadow/undocumented endpoints. Treat them as first-class entry points; hunt them forward from the recorded request/response even though the handler may live outside the provided source.
+3. **Diff identity for broken authorization.** When two recordings exercise the same endpoint as different principals, use `diff_identity` (`POST /api/traffic/diff-identity` with `baseline_id`/`candidate_id`) to surface status, header, JSON-key and body-length deltas that indicate object/function authorization gaps; promote any confirmed gap through the standard gates.
+
+Correlation is conservative by design: the traffic recorder only promotes numeric path segments to parameters, so a route with a non-numeric parameter can stay `code_only` and must still be traced. Keep the standing finding quality gates and the adversarial gate unchanged; every `code_only` and `traffic_only` entry ends the audit with an explicit disposition like any other input.
+
 ## Phase 2: forward hunt, per vulnerability class
 
 For each input, trace **forward** (entry point to sink), one vuln class at a time (injection, navigation and XSS, business logic and authorization, file operations, deserialization, cryptography, SSRF). Tool-first order per input:
