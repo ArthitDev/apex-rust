@@ -10,6 +10,13 @@ use tracing::warn;
 use crate::orchestration::TriggeredRun;
 use crate::Server;
 
+pub const SCHED_KEY_LAST_DREAMER: &str = "last_dreamer_run_unix";
+pub const SCHED_KEY_LAST_RETENTION: &str = "last_traffic_retention_unix";
+/// Minimum spacing between periodic Dreamer passes over all running tasks.
+pub const DREAMER_PASS_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// Minimum spacing between periodic traffic-retention prunes.
+pub const TRAFFIC_RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 pub const SCHED_KEY_LAST_FINDING: &str = "last_finding_id";
 pub const SCHED_KEY_FIRED_GOALS: &str = "fired_goals";
 pub const SCHED_KEY_FIRED_TIMEOUTS: &str = "fired_timeouts";
@@ -160,6 +167,9 @@ impl Scheduler {
     }
 
     pub async fn step(&self, srv: &Server) {
+        // These run whether or not any agent trigger is configured.
+        self.dreamer_tick(srv).await;
+        self.retention_tick(srv).await;
         let triggers = match srv.db().list_enabled_triggers().await {
             Ok(list) if !list.is_empty() => list,
             _ => return,
@@ -384,6 +394,75 @@ impl Scheduler {
             .db()
             .set_sched_state(SCHED_KEY_LAST_TOOL_CALL, &max_id.to_string())
             .await;
+    }
+
+    /// Runs one display-only Dreamer pass per enabled, running task, at most
+    /// once every `DREAMER_PASS_INTERVAL`. A disabled task is never touched.
+    async fn dreamer_tick(&self, srv: &Server) {
+        if !self.due(srv, SCHED_KEY_LAST_DREAMER, DREAMER_PASS_INTERVAL).await {
+            return;
+        }
+        self.mark_due(srv, SCHED_KEY_LAST_DREAMER).await;
+        let tasks = match srv.db().list_enabled_dreamer_tasks().await {
+            Ok(t) => t,
+            Err(err) => {
+                warn!(err = %err, "[scheduler] could not list dreamer tasks");
+                return;
+            }
+        };
+        for (task_id, exploration_id) in tasks {
+            if let Err(err) = srv.db().run_dreamer_pass(task_id, exploration_id).await {
+                warn!(task_id, err = %err, "[scheduler] dreamer pass failed");
+            }
+        }
+    }
+
+    /// Prunes captured traffic older than the configured retention window, at
+    /// most once every `TRAFFIC_RETENTION_INTERVAL`. A window of 0 keeps
+    /// everything.
+    async fn retention_tick(&self, srv: &Server) {
+        if !self
+            .due(srv, SCHED_KEY_LAST_RETENTION, TRAFFIC_RETENTION_INTERVAL)
+            .await
+        {
+            return;
+        }
+        self.mark_due(srv, SCHED_KEY_LAST_RETENTION).await;
+        let days = match srv.db().get_setting("app.settings").await {
+            Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("traffic_retention_days").and_then(|d| d.as_i64()))
+                .unwrap_or(0),
+            _ => 0,
+        };
+        if days <= 0 {
+            return;
+        }
+        let Some(traffic) = srv.mgr.traffic().cloned() else {
+            return;
+        };
+        let cutoff = Utc::now().timestamp() - days * 86_400;
+        match tokio::task::spawn_blocking(move || traffic.prune_older_than(cutoff)).await {
+            Ok(Ok(n)) if n > 0 => {
+                tracing::info!(pruned = n, days, "[scheduler] pruned old traffic");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => warn!(err = %err, "[scheduler] traffic retention prune failed"),
+            Err(err) => warn!(err = %err, "[scheduler] traffic retention task failed"),
+        }
+    }
+
+    /// True when `key`'s stored unix-second watermark is older than `every`.
+    async fn due(&self, srv: &Server, key: &str, every: Duration) -> bool {
+        let last: i64 = self.must_state(srv, key).await.parse().unwrap_or(0);
+        Utc::now().timestamp() - last >= every.as_secs() as i64
+    }
+
+    async fn mark_due(&self, srv: &Server, key: &str) {
+        let now = Utc::now().timestamp().to_string();
+        if let Err(err) = srv.db().set_sched_state(key, &now).await {
+            warn!(key, err = %err, "[scheduler] could not persist watermark");
+        }
     }
 
     async fn must_state(&self, srv: &Server, key: &str) -> String {

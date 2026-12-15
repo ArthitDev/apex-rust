@@ -24,23 +24,23 @@ cd web && npm run dev                    # UI ที่ :5173, /api proxy ไป
 # หรือ: ./dev.sh                         # ทั้งคู่ พร้อม Traffic proxy ที่ :8788
 ```
 
-Process จะพิมพ์บรรทัด `[config] snapshot {...}` หนึ่งบรรทัดตอนเริ่มทำงาน ซึ่งเป็นบันทึกที่เชื่อถือได้ของการตั้งค่าที่มีผลจริง โดยไม่มีการพิมพ์รหัสผ่านหรือ Token ลงใน Log (DSN จะถูกผ่าน `config.Redact`)
+Process จะพิมพ์บรรทัด `[config] snapshot {...}` หนึ่งบรรทัดตอนเริ่มทำงาน ซึ่งเป็นบันทึกที่เชื่อถือได้ของการตั้งค่าที่มีผลจริง โดยไม่มีการพิมพ์รหัสผ่านหรือ Token ลงใน Log (DSN จะถูกผ่าน `apex_config::redact`)
 
 ## 2. ลำดับความสำคัญของการตั้งค่า (Configuration Precedence)
 
 | การตั้งค่า | ลำดับการอ่านค่า | โค้ด |
 | :--- | :--- | :--- |
-| Config file | `APEX_CONFIG` → `./config.json` → `config.json` ข้างไบนารี | `config.Path` |
-| PostgreSQL DSN | `APEX_PG_DSN` → `APEX_PG_HOST`/`PORT`/`USER`/`PASSWORD`/`DBNAME`/`SSLMODE` → `database.dsn` → ประกอบจากฟิลด์ย่อย | `config.PostgresDSN` |
-| Skill directory | `APEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
-| JWT / secret key directory | `APEX_JWT_KEY_DIR` → `<binary dir>` (ไม่อยู่ใน Data dir ที่เปิดอ่านได้) | `config.KeyDir` |
-| Secret encryption key | `APEX_SECRET_KEY` → `<key dir>/secret.key` → สร้างไฟล์ Key ใหม่ | `db.InitSecrets` |
-| Noise profile | `APEX_NOISE_PROFILE` (`off` ค่าเริ่มต้น; `quiet`, `balanced`, `aggressive`) หรือตั้งใน UI | `egress.ProfileFromEnv` |
-| Untrusted-output boundary | เปิดเป็นค่าเริ่มต้น; `APEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` เพื่อปิด | `agent/untrusted_boundary.go` |
-| Trusted proxies (login rate limit) | `APEX_TRUSTED_PROXIES` (IP/CIDR คั่นด้วยจุลภาค; ว่าง = ไม่เชื่อถือ Proxy ใด) | `server.ParseTrustedProxies` |
-| Target user agent | `APEX_TARGET_USER_AGENT` (ใช้เมื่อ Noise profile ไม่ใช่ `off`) | `egress.ProfileByName` |
-| Budgets | `APEX_TASK_BUDGET_TOKENS` / `_TURNS`, `APEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| LLM private endpoints | `APEX_LLM_PRIVATE_ENDPOINTS` (`host:port` คั่นด้วยจุลภาค) อนุญาตให้ `base_url`/`proxy` ของ LLM profile ชี้ไป IP ภายใน (loopback, RFC 1918, CGNAT, link-local, ULA) ได้ ถ้าไม่ระบุจะถูกปฏิเสธ ยกเว้น Ollama `localhost:11434` | `handlers/llm.rs` `validate_llm_endpoint_url` |
+| Config file | `APEX_CONFIG` → `./config.json` → `config.json` ข้างไบนารี | `apex_config::load` |
+| PostgreSQL DSN | `APEX_PG_DSN` → `APEX_PG_HOST`/`PORT`/`USER`/`PASSWORD`/`DBNAME`/`SSLMODE` → `database.dsn` → ประกอบจากฟิลด์ย่อย | `apex_config::postgres_dsn` |
+| Skill directory | `APEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `apex_config::skill_dir` |
+| JWT / secret key directory | `APEX_JWT_KEY_DIR` → `<binary dir>` (ไม่อยู่ใน Data dir ที่เปิดอ่านได้) | `apex_config::key_dir` |
+| Secret encryption key | `APEX_SECRET_KEY` → `<key dir>/secret.key` → สร้างไฟล์ Key ใหม่ | `apex_db::DB::init_secrets` |
+| Noise profile | `APEX_NOISE_PROFILE` (`off` ค่าเริ่มต้น; `quiet`, `balanced`, `aggressive`) หรือตั้งใน UI | `apex_egress::egress::profile_from_env` |
+| Untrusted-output boundary | เปิดเป็นค่าเริ่มต้น; `APEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` เพื่อปิด | `crates/apex-agent/src/untrusted_boundary.rs` |
+| Trusted proxies (login rate limit) | `APEX_TRUSTED_PROXIES` (IP/CIDR คั่นด้วยจุลภาค; ว่าง = ไม่เชื่อถือ Proxy ใด) | `crates/apex-server/src/login_limit.rs` `parse_trusted_proxies` |
+| Target user agent | `APEX_TARGET_USER_AGENT` (ใช้เมื่อ Noise profile ไม่ใช่ `off`) | `apex_egress::egress::profile_by_name` |
+| Budgets | `APEX_TASK_BUDGET_TOKENS` / `_TURNS`, `APEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `crates/apex-agent/src/budget.rs` |
+| LLM private endpoints | `APEX_LLM_PRIVATE_ENDPOINTS` (`host:port` คั่นด้วยจุลภาค) อนุญาตให้ `base_url`/`proxy` ของ LLM profile ชี้ไป IP ภายใน (loopback, RFC 1918, CGNAT, link-local, ULA) ได้ ถ้าไม่ระบุจะถูกปฏิเสธ ยกเว้น Ollama `localhost:11434` | `handlers/llm.rs` `validate_llm_endpoint_url_resolved` |
 | ADB endpoints (worker) | `APEX_ADB_ENDPOINTS` (`host:port` คั่นด้วยจุลภาค) ยกเว้น ADB bridge ที่ระบุจาก Target gate สำหรับ Worker เท่านั้น ไม่รับ CIDR, ค่าที่ไม่มีพอร์ต, link-local หรือ metadata | `apex-intercept` `parse_adb_endpoints` |
 | Worker memory | `APEX_WORKER_MEMORY_MIB` (ค่าเริ่มต้น `2048`) ขีดจำกัดหน่วยความจำของคอนเทนเนอร์ Worker บน Docker backend | `apex-runner` |
 | Traffic retention | Setting `traffic_retention_days` (`0`–`3650`, `0` = เก็บตลอด) ลบ Exchange ที่เก่ากว่ากำหนดพร้อม Body/FTS/Stream | `handlers/settings.rs` |

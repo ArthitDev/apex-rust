@@ -10,7 +10,8 @@
 //! * `PreToolUse` / `PostToolUse` hooks (the task Guard, budget wrap-up, ...);
 //! * turn and wall-clock budgets with a settlement (wrap-up) phase that hides
 //!   the disabled tools, so a run that hits its budget still writes back;
-//! * poll-loop and failure-loop detection (the run ends with a typed fault);
+//! * poll-loop and failure-loop detection, with the mentor writing one piece of
+//!   corrective guidance into the conversation before a stall becomes fatal;
 //! * untrusted-output framing of tool results that carry target data;
 //! * oversized tool output spills to a file and only a head is kept;
 //! * cancellation (pause, planner kill, shutdown) at every await.
@@ -27,6 +28,7 @@ use apex_agent::antipoll::ApexPollLoopDetector;
 use apex_agent::capture::{CaptureEvent, capture_run_stream};
 use apex_agent::ctx::AgentContext;
 use apex_agent::failloop::ApexFailLoopDetector;
+use apex_agent::mentor::{ApexMentor, StallKind};
 use apex_agent::wrapup::Settlement;
 use apex_support::compaction::estimate_tokens;
 use apex_support::harness::{CoreTool, HookRunner, Terminal, TerminalReason};
@@ -176,6 +178,8 @@ pub enum SessionFault {
     PollLoop,
     /// The same tool call kept failing identically.
     FailLoop { tool: String },
+    /// The same tool call kept succeeding identically, so nothing advanced.
+    RepeatLoop { tool: String },
     /// The context was cancelled (pause, kill, shutdown).
     Cancelled,
 }
@@ -287,6 +291,10 @@ struct Run {
     last_text: String,
     poll: ApexPollLoopDetector,
     fail: ApexFailLoopDetector,
+    /// Pulls the worker out of a recoverable stall before the guards end the run.
+    mentor: ApexMentor,
+    /// Mentor notes waiting to be appended after this turn's tool results.
+    pending_mentor: Vec<String>,
     disabled: HashSet<String>,
     deadline: Option<Instant>,
 }
@@ -440,12 +448,24 @@ impl Run {
             }
         }
         let text = msg.text();
-        if !text.trim().is_empty() {
+        let replied = !text.trim().is_empty();
+        if replied {
             self.last_text = text;
         }
         let uses: Vec<ContentBlock> = msg.tool_uses().into_iter().cloned().collect();
         self.messages.push(msg);
         if uses.is_empty() {
+            // An empty reply with no tool call is a stall, not a finished run:
+            // drop the empty turn and let the mentor ask for the next action.
+            if self.spec.loop_guards
+                && !replied
+                && let Some(note) = self.mentor.intervention(StallKind::NoToolCalls)
+            {
+                tracing::info!("[mentor] worker pulled back: no tool call");
+                self.messages.pop();
+                push_user_text(&mut self.messages, note);
+                return Step::Continue;
+            }
             return Step::Done;
         }
         self.run_tools(uses).await
@@ -477,6 +497,7 @@ impl Run {
             if self.spec.loop_guards {
                 self.poll.on_tool_use(&u.id, &u.name, &input_text);
                 self.fail.on_tool_use(&u.id, &u.name, &input_text);
+                self.mentor.on_tool_use(&u.id, &u.name, &input_text);
             }
             let (text, is_error, interrupted) = self.call_tool(u).await;
             self.absorb_dynamic_tools();
@@ -517,16 +538,29 @@ impl Run {
                 continue;
             }
             if self.spec.loop_guards {
-                if self.poll.on_tool_result(&u.id, &text, is_error) {
-                    step = Step::Fault(
-                        SessionFault::PollLoop,
-                        TerminalReason::Other("poll_loop".into()),
-                    );
-                } else if let Some(fe) = self.fail.on_tool_result(&u.id, &text, is_error) {
-                    step = Step::Fault(
+                // Feed all three detectors so their state stays in step with the
+                // conversation; only the first one to fire decides the step.
+                let poll_hit = self.poll.on_tool_result(&u.id, &text, is_error);
+                let fail_hit = self.fail.on_tool_result(&u.id, &text, is_error);
+                let repeat_hit = self.mentor.on_tool_result(&u.id, &text, is_error);
+                if poll_hit {
+                    step = self.stall(StallKind::PollLoop, SessionFault::PollLoop, "poll_loop");
+                } else if let Some(fe) = fail_hit {
+                    let count = fe.count;
+                    step = self.stall(
+                        StallKind::FailLoop {
+                            tool: fe.tool.clone(),
+                            count,
+                        },
                         SessionFault::FailLoop { tool: fe.tool },
-                        TerminalReason::Other("fail_loop".into()),
+                        "fail_loop",
                     );
+                } else if let Some(kind) = repeat_hit {
+                    let tool = match &kind {
+                        StallKind::Repeat { tool, .. } => tool.clone(),
+                        _ => u.name.clone(),
+                    };
+                    step = self.stall(kind, SessionFault::RepeatLoop { tool }, "repeat_call");
                 }
             }
         }
@@ -534,7 +568,35 @@ impl Run {
             role: Role::User,
             content: results,
         });
+        for note in std::mem::take(&mut self.pending_mentor) {
+            push_user_text(&mut self.messages, note);
+        }
         step
+    }
+
+    /// Either asks the mentor to pull the worker back (the run continues) or
+    /// ends it with the guard's fault once the mentor is out of interventions.
+    fn stall(&mut self, kind: StallKind, fault: SessionFault, reason: &str) -> Step {
+        // One note per turn: the guidance already queued is delivered with this
+        // turn's tool results, so a second stalled call in the same turn spends
+        // nothing more.
+        if !self.pending_mentor.is_empty() {
+            return Step::Continue;
+        }
+        match self.mentor.intervention(kind.clone()) {
+            Some(note) => {
+                tracing::info!(
+                    stall = kind.label(),
+                    remaining = self.mentor.remaining(),
+                    "[mentor] worker pulled back from a stall"
+                );
+                // Delivered after this turn's tool results, so the model sees
+                // the results and the guidance in that order.
+                self.pending_mentor.push(note);
+                Step::Continue
+            }
+            None => Step::Fault(fault, TerminalReason::Other(reason.to_string())),
+        }
     }
 
     /// Runs one tool call: hook, execution, deadline/cancel race.
@@ -632,6 +694,9 @@ impl Run {
             Some(SessionFault::FailLoop { tool }) => Some(format!(
                 "failure loop detected: {tool} kept failing with the same error"
             )),
+            Some(SessionFault::RepeatLoop { tool }) => Some(format!(
+                "repeat loop detected: {tool} kept returning the same result for identical input"
+            )),
             Some(SessionFault::Cancelled) => Some("context canceled".to_string()),
             None => None,
         };
@@ -674,6 +739,8 @@ pub async fn run_session(
         last_text: String::new(),
         poll: ApexPollLoopDetector::new(),
         fail: ApexFailLoopDetector::new(),
+        mentor: ApexMentor::new(),
+        pending_mentor: Vec::new(),
         disabled: HashSet::new(),
         deadline,
     };
@@ -1231,6 +1298,77 @@ mod tests {
         let res = run_captured(s, |_| {}).await;
         assert!(
             matches!(res.fault, Some(SessionFault::FailLoop { ref tool }) if tool == "boom"),
+            "{:?}",
+            res.fault
+        );
+        assert!(res.terminal.turns < 40);
+    }
+
+    fn mentor_note_seen(msgs: &[Message]) -> bool {
+        msgs.iter()
+            .flat_map(|m| m.content.iter())
+            .any(|b| b.text.contains("[Mentor]"))
+    }
+
+    #[tokio::test]
+    async fn the_mentor_pulls_a_failing_worker_back_before_the_guard_fails_the_run() {
+        let fake = Fake::new(|n, _| {
+            if n <= 3 {
+                call(&format!("t{n}"), "boom", json!({"same": true}))
+            } else {
+                llm::assistant_text("recovered with another approach")
+            }
+        });
+        let boom = Arc::new(Echo {
+            name: "boom",
+            out: Err("same failure".into()),
+            hang: false,
+            ran: Default::default(),
+        });
+        let mut s = spec(fake, vec![boom]);
+        s.loop_guards = true;
+        s.max_turns = 40;
+        let res = run_captured(s, |_| {}).await;
+        assert!(res.fault.is_none(), "{:?}", res.fault);
+        assert_eq!(res.terminal.reason, TR::Completed);
+        assert_eq!(res.terminal.text, "recovered with another approach");
+        assert!(mentor_note_seen(&res.messages));
+    }
+
+    #[tokio::test]
+    async fn the_mentor_answers_an_empty_reply_instead_of_ending_the_run() {
+        let fake = Fake::new(|n, _| match n {
+            1 => llm::assistant_text(""),
+            2 => call("t1", "echo", json!({})),
+            _ => llm::assistant_text("done"),
+        });
+        let mut s = spec(fake, vec![Echo::ok("echo")]);
+        s.loop_guards = true;
+        s.max_turns = 40;
+        let res = run_captured(s, |_| {}).await;
+        assert!(res.fault.is_none(), "{:?}", res.fault);
+        assert_eq!(res.terminal.reason, TR::Completed);
+        assert_eq!(res.terminal.text, "done");
+        assert_eq!(res.terminal.turns, 3);
+        assert!(mentor_note_seen(&res.messages));
+        // the empty turn is not left in the history for the provider
+        assert!(
+            res.messages
+                .iter()
+                .filter(|m| m.role == Role::Assistant)
+                .all(|m| !m.content.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_repeat_guard_stops_a_worker_repeating_one_successful_call() {
+        let fake = Fake::new(|n, _| call(&format!("t{n}"), "echo", json!({"same": true})));
+        let mut s = spec(fake, vec![Echo::ok("echo")]);
+        s.loop_guards = true;
+        s.max_turns = 40;
+        let res = run_captured(s, |_| {}).await;
+        assert!(
+            matches!(res.fault, Some(SessionFault::RepeatLoop { ref tool }) if tool == "echo"),
             "{:?}",
             res.fault
         );

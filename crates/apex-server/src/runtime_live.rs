@@ -756,6 +756,11 @@ impl LlmAgentBackend {
                 WorkErrorKind::FailLoop { tool: tool.clone() },
                 format!("failure loop detected: {tool}"),
             ),
+            SessionFault::RepeatLoop { tool } => (
+                WorkEnd::Other,
+                WorkErrorKind::FailLoop { tool: tool.clone() },
+                format!("repeat loop detected: {tool} kept returning the same result"),
+            ),
             SessionFault::Cancelled => (WorkEnd::Other, WorkErrorKind::Other, "cancelled".into()),
         }
     }

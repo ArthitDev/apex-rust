@@ -89,9 +89,11 @@ tracing = "0.1"
 url = "2.5"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 
+# Incremental compilation keeps an edited crate's rebuild small during local
+# development. CI is unaffected: Swatinem/rust-cache sets CARGO_INCREMENTAL=0.
 [profile.dev]
 debug = 0
-incremental = false
+incremental = true
 
 [profile.test]
 debug = 0

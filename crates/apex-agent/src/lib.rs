@@ -37,6 +37,7 @@ pub mod hypothesis;
 pub mod intent_context;
 pub mod knowledge_tool;
 pub mod mainagent;
+pub mod mentor;
 pub mod network_access;
 pub mod noa;
 pub mod noa_budget;

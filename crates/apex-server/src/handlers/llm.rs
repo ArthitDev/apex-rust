@@ -214,6 +214,10 @@ struct ResolvedProbeParams {
     max_tokens_field: String,
     policy: Option<Value>,
     timeout: Duration,
+    /// The probe dials without the SSRF dial guard. Only the loopback probe
+    /// tests set this: production validates the endpoint first and then keeps
+    /// the guard on, so a name cannot answer a private address at dial time.
+    allow_private_dial: bool,
 }
 
 fn resolve_probe_profile_id(body: &TestLLMBody) -> Option<i64> {
@@ -362,6 +366,7 @@ fn resolve_probe_params(
         max_tokens_field,
         policy,
         timeout,
+        allow_private_dial: false,
     }
 }
 
@@ -530,6 +535,9 @@ async fn execute_llm_probe(params: &ResolvedProbeParams) -> Value {
     };
 
     let mut builder = reqwest::Client::builder().timeout(params.timeout);
+    if !params.allow_private_dial {
+        builder = llm_guarded_builder(builder, &params.base_url, &params.proxy);
+    }
     if !params.proxy.is_empty() {
         match reqwest::Proxy::all(&params.proxy) {
             Ok(p) => builder = builder.proxy(p),
@@ -701,7 +709,7 @@ pub async fn test_llm(
     };
 
     let params = resolve_probe_params(&body, saved.as_ref());
-    if let Err(err) = validate_llm_endpoint_url(&params.base_url, &params.proxy) {
+    if let Err(err) = validate_llm_endpoint_url_resolved(&params.base_url, &params.proxy).await {
         return ok_json(probe_response_json(
             false,
             0,
@@ -853,27 +861,74 @@ pub fn validate_llm_endpoint_url(base_url: &str, proxy: &str) -> Result<(), Stri
     validate_llm_endpoint_url_with(base_url, proxy, &allow)
 }
 
-pub fn validate_llm_endpoint_url_with(
-    base_url: &str,
-    proxy: &str,
-    allow_raw: &str,
-) -> Result<(), String> {
-    let allow: std::collections::HashSet<String> = allow_raw
+/// Parses the allowlist env var into lowercased host / host:port entries.
+fn llm_allow_set(allow_raw: &str) -> std::collections::HashSet<String> {
+    allow_raw
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .collect();
+        .collect()
+}
 
-    for (label, raw) in [("base_url", base_url.trim()), ("proxy", proxy.trim())] {
-        if raw.is_empty() {
-            continue;
+/// True when `ip` is not a public address an LLM endpoint or proxy may reach.
+/// An IPv4-mapped IPv6 address is judged by its IPv4 address, and a NAT64
+/// (`64:ff9b::/96`) or 6to4 (`2002::/16`) address by the IPv4 address it
+/// embeds, so `::ffff:127.0.0.1` and `64:ff9b::127.0.0.1` are both refused.
+fn llm_ip_is_private(ip: std::net::IpAddr) -> bool {
+    use apex_sandbox::policy::is_default_denied_addr;
+    let ip = apex_sandbox::never::unmap_ip(ip);
+    if let std::net::IpAddr::V6(v6) = ip {
+        // A NAT64 or 6to4 address is judged by the IPv4 address it carries, so
+        // its public forms stay reachable while its private forms do not.
+        if let Some(v4) = apex_sandbox::never::nat64_embedded_v4(v6) {
+            return is_default_denied_addr(std::net::IpAddr::V4(v4));
         }
-        let u = url::Url::parse(raw)
-            .map_err(|e| format!("invalid LLM {label}: {e}"))?;
+        let segs = v6.segments();
+        if segs[0] == 0x2002 {
+            let inner = std::net::Ipv4Addr::new(
+                (segs[1] >> 8) as u8,
+                segs[1] as u8,
+                (segs[2] >> 8) as u8,
+                segs[2] as u8,
+            );
+            return is_default_denied_addr(std::net::IpAddr::V4(inner));
+        }
+    }
+    is_default_denied_addr(ip)
+}
+
+/// A parsed endpoint target, shared by the synchronous literal check and the
+/// asynchronous resolution check so both judge the same host and port.
+struct LlmTarget {
+    label: &'static str,
+    host: String,
+    port: u16,
+    host_port: String,
+}
+
+fn llm_target(label: &'static str, raw: &str) -> Option<Result<LlmTarget, String>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some((|| {
+        let u = url::Url::parse(raw).map_err(|e| format!("invalid LLM {label}: {e}"))?;
         let Some(host_raw) = u.host_str() else {
             return Err(format!("invalid LLM {label}: missing host"));
         };
-        let host = host_raw.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+        // Trim the FQDN root dot so `localhost.` and `127.0.0.1.` are judged
+        // like their dotted-free forms instead of looking like public names.
+        let host = host_raw
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        // Canonicalize an IPv4-mapped IPv6 host so `[::ffff:127.0.0.1]` is
+        // judged and allowlisted as `127.0.0.1`.
+        let host = match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => apex_sandbox::never::unmap_ip(ip).to_string(),
+            Err(_) => host,
+        };
         let port = u.port_or_known_default().unwrap_or(match u.scheme() {
             "https" => 443,
             "socks5" | "socks5h" => 1080,
@@ -884,37 +939,212 @@ pub fn validate_llm_endpoint_url_with(
         } else {
             format!("{host}:{port}")
         };
+        Ok(LlmTarget {
+            label,
+            host,
+            port,
+            host_port,
+        })
+    })())
+}
 
-        // Allow Ollama's documented local endpoint without explicit allowlist.
-        if label == "base_url" && (host == "127.0.0.1" || host == "localhost") && port == 11434 {
-            continue;
+/// Ollama's documented local endpoint, allowed without an explicit allowlist.
+fn llm_target_is_ollama(t: &LlmTarget) -> bool {
+    t.label == "base_url" && (t.host == "127.0.0.1" || t.host == "localhost") && t.port == 11434
+}
+
+fn llm_target_is_allowed(t: &LlmTarget, allow: &std::collections::HashSet<String>) -> bool {
+    allow.contains(&t.host_port) || allow.contains(&t.host)
+}
+
+fn llm_targets(base_url: &str, proxy: &str) -> Result<Vec<LlmTarget>, String> {
+    let mut out = Vec::new();
+    for (label, raw) in [("base_url", base_url), ("proxy", proxy)] {
+        if let Some(t) = llm_target(label, raw) {
+            out.push(t?);
         }
+    }
+    Ok(out)
+}
 
-        let is_private = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-            match ip {
-                std::net::IpAddr::V4(v4) => {
-                    v4.is_loopback()
-                        || v4.is_private()
-                        || v4.is_link_local()
-                        || v4.is_unspecified()
-                        || v4.is_multicast()
-                        || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
-                }
-                std::net::IpAddr::V6(v6) => {
-                    v6.is_loopback()
-                        || v6.is_unspecified()
-                        || v6.is_multicast()
-                        || (v6.segments()[0] & 0xfe00) == 0xfc00
-                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+/// Hosts this request may dial even though they resolve to a non-public
+/// address: the Ollama default and any allowlisted endpoint, exactly the
+/// targets the synchronous guard admitted.
+fn llm_allowed_dial_hosts(base_url: &str, proxy: &str) -> std::collections::HashSet<String> {
+    let allow = llm_allow_set(&std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default());
+    let mut hosts = std::collections::HashSet::new();
+    if let Ok(targets) = llm_targets(base_url, proxy) {
+        for t in targets {
+            if llm_target_is_ollama(&t) || llm_target_is_allowed(&t, &allow) {
+                hosts.insert(t.host);
+            }
+        }
+    }
+    hosts
+}
+
+/// reqwest resolver that re-checks every address a request actually dials, so a
+/// name admitted by the URL guard cannot be pointed at an internal address at
+/// connection time (DNS rebinding). Hosts admitted as private keep working.
+#[derive(Debug)]
+struct LlmSsrfResolver {
+    allowed_hosts: std::collections::HashSet<String>,
+}
+
+impl reqwest::dns::Resolve for LlmSsrfResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let allowed = self.allowed_hosts.contains(&host);
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                vec![std::net::SocketAddr::new(ip, 0)]
+            } else {
+                tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map_err(|e| {
+                        Box::new(LlmDnsError::new(format!("LLM endpoint DNS lookup failed for {host:?}: {e}")))
+                            as Box<dyn std::error::Error + Send + Sync>
+                    })?
+                    .collect()
+            };
+            if addrs.is_empty() {
+                return Err(Box::new(LlmDnsError::new(format!(
+                    "LLM endpoint host {host:?} resolved to no address"
+                ))) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if !allowed {
+                for sa in &addrs {
+                    if llm_ip_is_private(sa.ip()) {
+                        return Err(Box::new(LlmDnsError::new(format!(
+                            "LLM endpoint refuses to dial non-public address {} (host {host})",
+                            sa.ip()
+                        ))) as Box<dyn std::error::Error + Send + Sync>);
+                    }
                 }
             }
-        } else {
-            host == "localhost" || !host.contains('.')
-        };
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
 
-        if is_private && !allow.contains(&host_port) && !allow.contains(&host) {
+/// True when a parsed target points at an address the guard refuses, judging
+/// the host the same way the synchronous check does.
+fn llm_target_is_non_public(t: &LlmTarget) -> bool {
+    match t.host.parse::<std::net::IpAddr>() {
+        Ok(ip) => llm_ip_is_private(ip),
+        Err(_) => t.host == "localhost" || !t.host.contains('.'),
+    }
+}
+
+/// A redirect may not leave a public address for a non-public literal or a
+/// local name. A name is re-checked again when the connection is dialled, so a
+/// redirect to a name that resolves internally is refused there.
+fn llm_redirect_policy(
+    allowed: std::collections::HashSet<String>,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many LLM redirects");
+        }
+        match llm_target("redirect", attempt.url().as_str()) {
+            Some(Ok(t)) if !llm_target_is_non_public(&t) => attempt.follow(),
+            Some(Ok(t)) if llm_target_is_allowed(&t, &allowed) => attempt.follow(),
+            Some(Ok(t)) => attempt.error(format!(
+                "LLM redirect targets non-public address {}",
+                t.host_port
+            )),
+            Some(Err(err)) => attempt.error(err),
+            None => attempt.error("LLM redirect has no host"),
+        }
+    })
+}
+
+/// Returns a reqwest client builder whose DNS resolution enforces the same
+/// non-public-address policy as `validate_llm_endpoint_url_with`.
+fn llm_guarded_builder(
+    builder: reqwest::ClientBuilder,
+    base_url: &str,
+    proxy: &str,
+) -> reqwest::ClientBuilder {
+    let allowed = llm_allowed_dial_hosts(base_url, proxy);
+    builder
+        .dns_resolver(Arc::new(LlmSsrfResolver {
+            allowed_hosts: allowed.clone(),
+        }))
+        .redirect(llm_redirect_policy(allowed))
+}
+
+#[derive(Debug)]
+struct LlmDnsError(String);
+
+impl std::fmt::Display for LlmDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LlmDnsError {}
+
+impl LlmDnsError {
+    fn new(msg: String) -> Self {
+        LlmDnsError(msg)
+    }
+}
+
+pub fn validate_llm_endpoint_url_with(
+    base_url: &str,
+    proxy: &str,
+    allow_raw: &str,
+) -> Result<(), String> {
+    let allow = llm_allow_set(allow_raw);
+    for t in llm_targets(base_url, proxy)? {
+        if llm_target_is_ollama(&t) {
+            continue;
+        }
+        if llm_target_is_non_public(&t) && !llm_target_is_allowed(&t, &allow) {
             return Err(format!(
-                "LLM {label} targets non-public address {host_port}; allowlist it in APEX_LLM_PRIVATE_ENDPOINTS"
+                "LLM {} targets non-public address {}; allowlist it in APEX_LLM_PRIVATE_ENDPOINTS",
+                t.label, t.host_port
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Async form: also resolves every host name and refuses one that resolves to
+/// a non-public address, so a public-looking name cannot point at an internal
+/// service (SSRF, internal port scan).
+pub async fn validate_llm_endpoint_url_resolved(
+    base_url: &str,
+    proxy: &str,
+) -> Result<(), String> {
+    let allow_raw = std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default();
+    validate_llm_endpoint_url_with(base_url, proxy, &allow_raw)?;
+    let allow = llm_allow_set(&allow_raw);
+    for t in llm_targets(base_url, proxy)? {
+        if llm_target_is_ollama(&t) || llm_target_is_allowed(&t, &allow) {
+            continue;
+        }
+        if t.host.parse::<std::net::IpAddr>().is_ok() {
+            continue;
+        }
+        let addrs = tokio::net::lookup_host((t.host.as_str(), t.port))
+            .await
+            .map_err(|e| format!("LLM {} host {} cannot be resolved: {e}", t.label, t.host))?;
+        let mut seen = false;
+        for addr in addrs {
+            seen = true;
+            if llm_ip_is_private(addr.ip()) {
+                return Err(format!(
+                    "LLM {} host {} resolves to non-public address {}; allowlist the host in APEX_LLM_PRIVATE_ENDPOINTS",
+                    t.label, t.host, addr.ip()
+                ));
+            }
+        }
+        if !seen {
+            return Err(format!(
+                "LLM {} host {} resolved to no address",
+                t.label, t.host
             ));
         }
     }
@@ -937,7 +1167,7 @@ pub async fn save_profile(
             p.proxy = existing.proxy;
         }
     }
-    if let Err(err) = validate_llm_endpoint_url(&p.base_url, &p.proxy) {
+    if let Err(err) = validate_llm_endpoint_url_resolved(&p.base_url, &p.proxy).await {
         return Err(ApiError::bad_request(err));
     }
     let id = srv
@@ -1300,8 +1530,16 @@ pub async fn list_models(
     if style != "ollama" && api_key.is_empty() && base_url.is_empty() {
         return ok_json(models_err_response("api_key is required"));
     }
+    // The probe must not be usable to reach internal hosts or scan their ports.
+    if let Err(err) = validate_llm_endpoint_url_resolved(&url, &proxy).await {
+        return ok_json(models_err_response(err));
+    }
 
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+    let mut builder = llm_guarded_builder(
+        reqwest::Client::builder().timeout(Duration::from_secs(10)),
+        &url,
+        &proxy,
+    );
     if !proxy.is_empty() {
         match reqwest::Proxy::all(&proxy) {
             Ok(p) => builder = builder.proxy(p),
@@ -1703,6 +1941,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn llm_private_endpoints_guard_blocks_obfuscated_forms() {
+        // IPv4-mapped IPv6 loopback, private and metadata forms.
+        for raw in [
+            "http://[::ffff:127.0.0.1]:8080/v1",
+            "http://[::ffff:10.0.0.5]:8080/v1",
+            "http://[::ffff:169.254.169.254]:8080/v1",
+        ] {
+            assert!(
+                validate_llm_endpoint_url_with(raw, "", "").is_err(),
+                "{raw} must be refused"
+            );
+        }
+        // A trailing root dot must not turn a local name into a public one.
+        for raw in ["http://localhost.:8080/v1", "http://127.0.0.1.:8080/v1"] {
+            assert!(
+                validate_llm_endpoint_url_with(raw, "", "").is_err(),
+                "{raw} must be refused"
+            );
+        }
+        // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) forms of private ranges.
+        for raw in [
+            "http://[64:ff9b::127.0.0.1]:8080/v1",
+            "http://[64:ff9b::7f00:1]:8080/v1",
+            "http://[64:ff9b::a00:1]:8080/v1",
+            "http://[64:ff9b::a9fe:a9fe]:8080/v1",
+            "http://[2002:7f00:1::]:8080/v1",
+        ] {
+            assert!(
+                validate_llm_endpoint_url_with(raw, "", "").is_err(),
+                "{raw} must be refused"
+            );
+        }
+        // The same forms pass once explicitly allowlisted.
+        assert!(
+            validate_llm_endpoint_url_with(
+                "http://[::ffff:127.0.0.1]:8080/v1",
+                "",
+                "127.0.0.1:8080"
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn llm_dial_resolver_refuses_non_public_addresses() {
+        use reqwest::dns::Resolve;
+        use std::str::FromStr;
+
+        fn name(host: &str) -> reqwest::dns::Name {
+            reqwest::dns::Name::from_str(host)
+                .map_err(|_| ())
+                .expect("valid DNS name")
+        }
+
+        // A name that turns into loopback at dial time is refused, so a public
+        // answer at validation cannot be swapped for an internal one.
+        let guarded = LlmSsrfResolver {
+            allowed_hosts: Default::default(),
+        };
+        assert!(
+            guarded.resolve(name("127.0.0.1")).await.is_err(),
+            "literal loopback must be refused at dial time"
+        );
+        assert!(
+            guarded.resolve(name("169.254.169.254")).await.is_err(),
+            "cloud metadata must be refused at dial time"
+        );
+        assert!(
+            guarded.resolve(name("8.8.8.8")).await.is_ok(),
+            "a public address still dials"
+        );
+
+        // A host the synchronous guard admitted keeps working.
+        let mut allowed = std::collections::HashSet::new();
+        allowed.insert("127.0.0.1".to_string());
+        let lax = LlmSsrfResolver {
+            allowed_hosts: allowed,
+        };
+        assert!(lax.resolve(name("127.0.0.1")).await.is_ok());
+    }
+
     #[tokio::test]
     async fn probe_loopback_openai_anthropic_error_and_timeout() {
         use axum::http::HeaderMap;
@@ -1791,7 +2111,7 @@ mod tests {
         });
 
         // 1. OpenAI success against loopback server.
-        let openai_params = resolve_probe_params(
+        let mut openai_params = resolve_probe_params(
             &serde_json::from_value(json!({
                 "format": "openai",
                 "base_url": format!("http://{addr}/v1"),
@@ -1801,6 +2121,7 @@ mod tests {
             .unwrap(),
             None,
         );
+        openai_params.allow_private_dial = true;
         let ok_res = execute_llm_probe(&openai_params).await;
         assert_eq!(ok_res["ok"], json!(true), "{ok_res}");
         assert_eq!(ok_res["status"], json!(200));
@@ -1818,10 +2139,11 @@ mod tests {
             api_key: "sk-ant-loopback".into(),
             ..Default::default()
         };
-        let ant_params = resolve_probe_params(
+        let mut ant_params = resolve_probe_params(
             &serde_json::from_value(json!({ "id": 9 })).unwrap(),
             Some(&saved_ant),
         );
+        ant_params.allow_private_dial = true;
         let ant_res = execute_llm_probe(&ant_params).await;
         assert_eq!(ant_res["ok"], json!(true), "{ant_res}");
         assert_eq!(ant_res["status"], json!(200));
@@ -1830,7 +2152,7 @@ mod tests {
         assert!(ant_res["error"].is_null());
 
         // 3. HTTP 401 failure returns ok=false, status=401, and extracted error.
-        let bad_auth_params = resolve_probe_params(
+        let mut bad_auth_params = resolve_probe_params(
             &serde_json::from_value(json!({
                 "format": "openai",
                 "base_url": format!("http://{addr}/v1"),
@@ -1840,6 +2162,7 @@ mod tests {
             .unwrap(),
             None,
         );
+        bad_auth_params.allow_private_dial = true;
         let err_res = execute_llm_probe(&bad_auth_params).await;
         assert_eq!(err_res["ok"], json!(false));
         assert_eq!(err_res["status"], json!(401));
@@ -1847,7 +2170,7 @@ mod tests {
         assert_eq!(err_res["model"], json!("gpt-test-1"));
 
         // 4. Bounded timeout triggers cleanly on slow provider.
-        let slow_params = resolve_probe_params(
+        let mut slow_params = resolve_probe_params(
             &serde_json::from_value(json!({
                 "format": "openai",
                 "base_url": format!("http://{addr}/slow/v1"),
@@ -1858,6 +2181,7 @@ mod tests {
             .unwrap(),
             None,
         );
+        slow_params.allow_private_dial = true;
         let timeout_res = execute_llm_probe(&slow_params).await;
         assert_eq!(timeout_res["ok"], json!(false), "{timeout_res}");
         assert!(timeout_res["status"].is_null());

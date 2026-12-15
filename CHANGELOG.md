@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+### Added
+
+- **The mentor pulls a stalled worker back before a guard ends the run.** `crates/apex-agent` gains `mentor` (`ApexMentor`): when the poll-loop guard, the failure-loop guard, or the new repeat guard fires, the run continues after one guidance message (`[Mentor] …`) is appended to that turn's tool results, so the model sees the results and the note in order. The repeat guard catches the stall the other two do not: the same call with identical input and identical successful output `REPEAT_CALL_THRESHOLD` (3) times. An empty reply with no tool call is also treated as a stall and answered instead of ending the run. A run gets `MENTOR_MAX_INTERVENTIONS` (2) notes; after that the guard ends it as before. The mentor is pure state plus text and makes no model call, so a stalled run costs nothing extra. Implemented for the agent session (`agent_session.rs`); a repeated successful call that survives the budget ends with the new `SessionFault::RepeatLoop`, routed as a failure-loop handoff.
+- **The Dreamer and traffic retention run on a schedule.** `scheduler.rs` now runs a Dreamer pass over every task whose dreamer is enabled and still running at most once every `DREAMER_PASS_INTERVAL` (15 minutes), and prunes captured traffic older than `traffic_retention_days` at most once every `TRAFFIC_RETENTION_INTERVAL` (1 hour), both tracked by the `last_dreamer_run_unix` and `last_traffic_retention_unix` scheduler watermarks. A window of `0` still keeps everything, and a task with the dreamer disabled is never touched.
+
+### Changed
+
+- **`POST /api/tasks/{id}/dreamer/run` refuses a disabled dreamer.** The endpoint returned a pass even when the task's dreamer was off; it now answers `400` and asks the operator to enable it first.
+- **Dev builds compile incrementally.** `[profile.dev] incremental = true` (CI is unaffected: `Swatinem/rust-cache` sets `CARGO_INCREMENTAL=0`), so editing one crate no longer rebuilds its dependents from scratch.
+- **`docs/operations/OPS.th.md` describes the Rust binaries and commands** instead of the earlier Go implementation.
+
+### Fixed
+
+- **Traditional Chinese (`zh-TW`) was Simplified Chinese for most strings.** The locale added in 0.8.0 copied 379 Simplified values (and four English values the Simplified locale had translated). They are now converted with OpenCC `s2twp` and use Taiwan software wording (`全域`, `權限`, `參數`, `連接器`, `遊標` rather than `全域性`, `許可權`, `引數`, `聯結器`, `游標`); internal enum values are unchanged, and `npm run test:i18n` passes.
+
+### Security
+
+- **The LLM endpoint guard now judges every host it dials, not only the literal in the URL.** `validate_llm_endpoint_url` treated a name as private only when it had no dot, so `http://localhost.:11434`, `http://127.0.0.1.:11434` and every public-looking name that resolved to loopback, a private range, `100.64.0.0/10` or `169.254.169.254` passed; IPv4-mapped (`::ffff:127.0.0.1`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) forms of those addresses were not read as their IPv4 address at all. The guard now trims a trailing root dot, judges a mapped address by its IPv4 address, judges a NAT64 or 6to4 address by the IPv4 address it embeds, and (in the new async resolved check used by the connection test and profile save) resolves each name and refuses one whose addresses are non-public; a name that resolves to no address is refused. `POST /api/llm/models` now runs the same check before it probes a provider. The probe and model-list clients also install a reqwest DNS resolver that re-checks every address at dial time, so a name that answers a public address at validation and an internal one at connection is refused (DNS rebinding); an allowlisted `host` or `host:port` and Ollama's `127.0.0.1:11434` default dial as before. A redirect is held to the same policy before it is followed (at most five hops), so a public provider cannot bounce the probe or the model list onto an internal address.
+
 ## [0.8.0] - 2026-12-15
 
 ### Breaking Changes

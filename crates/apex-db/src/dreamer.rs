@@ -76,6 +76,25 @@ impl DB {
         self.get_dreamer_state(task_id).await
     }
 
+    /// Tasks whose dreamer is enabled and still running, as
+    /// `(task_id, exploration_id)`, for the periodic pass.
+    pub async fn list_enabled_dreamer_tasks(&self) -> Result<Vec<(i64, i64)>> {
+        let rows = sqlx::query(
+            "SELECT d.task_id, t.exploration_id
+             FROM task_dreamer_state d
+             JOIN tasks t ON t.id = d.task_id
+             WHERE d.enabled = true AND t.status = 'running' AND t.deleted_at IS NULL
+             ORDER BY d.task_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push((r.try_get(0)?, r.try_get(1)?));
+        }
+        Ok(out)
+    }
+
     pub async fn list_dreamer_batches(
         &self,
         task_id: i64,

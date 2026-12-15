@@ -507,6 +507,12 @@ pub async fn run_task_dreamer(
         .get_task(id)
         .await?
         .ok_or_else(|| ApiError::not_found("task not found"))?;
+    let state = srv.db().get_dreamer_state(id).await?;
+    if !state.enabled {
+        return Err(ApiError::bad_request(
+            "dreamer is disabled for this task; enable it before running a pass",
+        ));
+    }
     let batch = srv
         .db()
         .run_dreamer_pass(id, task.exploration_id)
