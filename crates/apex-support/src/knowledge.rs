@@ -66,6 +66,7 @@ pub fn load() -> Result<Pack, String> {
         ("attack", include_str!("../../apex-knowledge/data/attack.json")),
         ("wstg", include_str!("../../apex-knowledge/data/wstg.json")),
         ("cwe", include_str!("../../apex-knowledge/data/cwe.json")),
+        ("capec", include_str!("../../apex-knowledge/data/capec.json")),
     ];
 
     let mut sources = HashMap::new();
@@ -199,5 +200,32 @@ impl Pack {
             .map(|h| h.entry.clone())
             .collect();
         Ok((out, total))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_includes_capec() {
+        let p = load().unwrap();
+        assert_eq!(p.source_names(), vec!["attack", "capec", "cwe", "wstg"]);
+        let info = p.source_info("capec").unwrap();
+        assert!(info.entries >= 500, "capec entries = {}", info.entries);
+        assert_eq!(info.license, "MITRE CAPEC Terms of Use");
+    }
+
+    #[test]
+    fn test_search_capec() {
+        let p = load().unwrap();
+        let (matches, total) = p.search("capec", "CAPEC-66", 5).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(matches[0].name, "SQL Injection");
+        assert_eq!(matches[0].url, "https://capec.mitre.org/data/definitions/66.html");
+
+        let (kw_matches, kw_total) = p.search("capec", "sql injection", 5).unwrap();
+        assert!(kw_total > 0 && !kw_matches.is_empty());
+        assert!(kw_matches.iter().any(|m| m.id == "CAPEC-66"));
     }
 }

@@ -269,6 +269,18 @@ fn layer7_catalog_rag_deferred_creds_ghidra_insert_and_tools() {
     // Knowledge tool
     let kt = knowledge_lookup_tool();
     assert_eq!(kt.name(), "knowledge_lookup");
+    let capec_res = kt
+        .call(json!({ "source": "capec", "query": "CAPEC-66" }), None)
+        .unwrap();
+    assert!(!capec_res.is_error);
+    let capec_v: Value = serde_json::from_str(&capec_res.text).unwrap();
+    assert_eq!(capec_v["total"], 1);
+    assert_eq!(capec_v["matches"][0]["id"], "CAPEC-66");
+    assert_eq!(capec_v["matches"][0]["name"], "SQL Injection");
+    let bad_src_res = kt
+        .call(json!({ "source": "unknown", "query": "sql" }), None)
+        .unwrap();
+    assert!(bad_src_res.is_error);
 
     // Store-backed tools: creds, insert_assets with intercept rule, record_fact, add_intent, prove_goal
     let store = Arc::new(ApexExplorationStore::new(1, 100));

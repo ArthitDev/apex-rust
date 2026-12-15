@@ -2,23 +2,26 @@
 """Build the embedded knowledge pack from the official sources.
 
 The output is committed so the agent binary does not need network access at
-runtime. Re-run this script to refresh the pack; it writes the three packs to
+runtime. Re-run this script to refresh the pack; it writes the packs to
 crates/apex-knowledge/data/ (where the binary embeds them) and records the
 source URL, license, retrieval date and source digest in
 knowledge/data/sources.json.
 
 Usage:
     python3 scripts/knowledge/build.py
+    python3 scripts/knowledge/build.py --sources capec
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import io
 import json
 import sys
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date
 from pathlib import Path
@@ -36,10 +39,13 @@ WSTG_URL = "https://raw.githubusercontent.com/OWASP/wstg/master/checklists/check
 WSTG_LICENSE_URL = "https://raw.githubusercontent.com/OWASP/wstg/master/LICENSE"
 CWE_URL = "https://cwe.mitre.org/data/csv/1000.csv"
 CWE_TERMS_URL = "https://cwe.mitre.org/about/termsofuse.html"
+CAPEC_URL = "https://capec.mitre.org/data/xml/capec_latest.xml"
+CAPEC_TERMS_URL = "https://capec.mitre.org/about/termsofuse.html"
 
 MAX_ATTACK_DESCRIPTION = 400
 MAX_WSTG_DESCRIPTION = 400
 MAX_CWE_DESCRIPTION = 300
+MAX_CAPEC_DESCRIPTION = 300
 
 CWE_TERMS_TEXT = """CWE™ is free to use by any organization or individual for any research,
 development, and/or commercial purposes, per these CWE Terms of Use.
@@ -52,6 +58,18 @@ copy. CWE is a trademark of The MITRE Corporation.
 Copyright © 2006-2026, The MITRE Corporation.
 
 Full terms: https://cwe.mitre.org/about/termsofuse.html
+"""
+
+CAPEC_TERMS_TEXT = """The MITRE Corporation (MITRE) hereby grants you a non-exclusive,
+royalty-free license to use Common Attack Pattern Enumeration and
+Classification (CAPEC™) for research, development, and commercial purposes.
+Any copy you make for such purposes is authorized provided that you reproduce
+MITRE's copyright designation and this license in any such copy. CAPEC and
+the CAPEC logo are trademarks of The MITRE Corporation.
+
+Copyright © 2007-2026, The MITRE Corporation.
+
+Full terms: https://capec.mitre.org/about/termsofuse.html
 """
 
 
@@ -152,56 +170,139 @@ def cwe_entries(raw_zip: bytes) -> list[dict]:
     return sorted(out, key=lambda e: int(e["id"].split("-", 1)[1]))
 
 
+def capec_entries(raw_xml: bytes) -> list[dict]:
+    root = ET.fromstring(raw_xml)
+    ns = ""
+    if root.tag.startswith("{"):
+        ns = root.tag.split("}", 1)[0][1:]
+    tag = lambda name: f"{{{ns}}}{name}" if ns else name
+
+    out: list[dict] = []
+    for ap in root.findall(f".//{tag('Attack_Pattern')}"):
+        cid = (ap.attrib.get("ID") or "").strip()
+        if not cid.isdigit():
+            continue
+        status = (ap.attrib.get("Status") or "").strip()
+        if status == "Deprecated":
+            continue
+        name = (ap.attrib.get("Name") or "").strip()
+        if not name:
+            continue
+        abstraction = (ap.attrib.get("Abstraction") or "").strip()
+        desc_el = ap.find(tag("Description"))
+        raw_desc = "".join(desc_el.itertext()) if desc_el is not None else ""
+        description, truncated = clip(raw_desc, MAX_CAPEC_DESCRIPTION)
+        out.append(
+            {
+                "id": f"CAPEC-{cid}",
+                "name": name,
+                "category": [abstraction] if abstraction else [],
+                "status": status,
+                "description": description,
+                "truncated": truncated,
+                "url": f"https://capec.mitre.org/data/definitions/{cid}.html",
+            }
+        )
+    return sorted(out, key=lambda e: int(e["id"].split("-", 1)[1]))
+
+
 def write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-def main() -> int:
+def write_licenses(selected: set[str]) -> None:
+    LICENSES.mkdir(parents=True, exist_ok=True)
+    if "attack" in selected:
+        (LICENSES / "ATTACK-LICENSE.txt").write_bytes(fetch(ATTACK_LICENSE_URL).replace(b"\r\n", b"\n"))
+    if "wstg" in selected:
+        (LICENSES / "WSTG-LICENSE.txt").write_bytes(fetch(WSTG_LICENSE_URL).replace(b"\r\n", b"\n"))
+    if "cwe" in selected:
+        (LICENSES / "CWE-TERMS.html").write_bytes(fetch(CWE_TERMS_URL).replace(b"\r\n", b"\n"))
+        (LICENSES / "CWE-TERMS.txt").write_text(CWE_TERMS_TEXT, encoding="utf-8", newline="\n")
+        (LICENSES / "CWE-TERMS.url").write_text(CWE_TERMS_URL + "\n", encoding="utf-8", newline="\n")
+    if "capec" in selected:
+        (LICENSES / "CAPEC-TERMS.html").write_bytes(fetch(CAPEC_TERMS_URL).replace(b"\r\n", b"\n"))
+        (LICENSES / "CAPEC-TERMS.txt").write_text(CAPEC_TERMS_TEXT, encoding="utf-8", newline="\n")
+        (LICENSES / "CAPEC-TERMS.url").write_text(CAPEC_TERMS_URL + "\n", encoding="utf-8", newline="\n")
+
+
+SOURCE_SPECS = [
+    (
+        "attack",
+        "MITRE ATT&CK Enterprise",
+        "MITRE ATT&CK Terms of Use",
+        ATTACK_URL,
+        ATTACK_LICENSE_URL,
+        attack_entries,
+    ),
+    (
+        "wstg",
+        "OWASP Web Security Testing Guide",
+        "CC-BY-SA-4.0",
+        WSTG_URL,
+        WSTG_LICENSE_URL,
+        wstg_entries,
+    ),
+    (
+        "cwe",
+        "MITRE Common Weakness Enumeration",
+        "MITRE CWE Terms of Use",
+        CWE_URL,
+        CWE_TERMS_URL,
+        cwe_entries,
+    ),
+    (
+        "capec",
+        "MITRE Common Attack Pattern Enumeration and Classification",
+        "MITRE CAPEC Terms of Use",
+        CAPEC_URL,
+        CAPEC_TERMS_URL,
+        capec_entries,
+    ),
+]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    valid = [s[0] for s in SOURCE_SPECS]
+    parser = argparse.ArgumentParser(description="Build embedded knowledge packs.")
+    parser.add_argument(
+        "--sources",
+        default=",".join(valid),
+        help=f"Comma-separated sources to fetch and rebuild (default: {','.join(valid)})",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    valid_names = [s[0] for s in SOURCE_SPECS]
+    selected = [s.strip().lower() for s in args.sources.split(",") if s.strip()]
+    unknown = [s for s in selected if s not in valid_names]
+    if not selected or unknown:
+        raise SystemExit(f"unknown or empty sources: {unknown or selected} (valid: {', '.join(valid_names)})")
+    selected_set = set(selected)
+
     retrieved = date.today().isoformat()
+    manifest_path = DATA / "sources.json"
+    existing_by_source: dict[str, dict] = {}
+    if manifest_path.exists() and selected_set != set(valid_names):
+        prev = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for item in prev.get("sources", []):
+            if isinstance(item, dict) and item.get("source"):
+                existing_by_source[item["source"]] = item
 
-    attack_raw = fetch(ATTACK_URL)
-    wstg_raw = fetch(WSTG_URL)
-    cwe_raw = fetch(CWE_URL)
+    built_counts: list[tuple[str, int]] = []
+    updated_manifest_entries: dict[str, dict] = dict(existing_by_source)
 
-    attack = attack_entries(attack_raw)
-    wstg = wstg_entries(wstg_raw)
-    cwe = cwe_entries(cwe_raw)
-    if not attack or not wstg or not cwe:
-        raise SystemExit("one of the sources produced no entries")
-
-    packs = [
-        (
-            "attack",
-            "MITRE ATT&CK Enterprise",
-            "MITRE ATT&CK Terms of Use",
-            ATTACK_URL,
-            ATTACK_LICENSE_URL,
-            digest(attack_raw),
-            attack,
-        ),
-        (
-            "wstg",
-            "OWASP Web Security Testing Guide",
-            "CC-BY-SA-4.0",
-            WSTG_URL,
-            WSTG_LICENSE_URL,
-            digest(wstg_raw),
-            wstg,
-        ),
-        (
-            "cwe",
-            "MITRE Common Weakness Enumeration",
-            "MITRE CWE Terms of Use",
-            CWE_URL,
-            CWE_TERMS_URL,
-            digest(cwe_raw),
-            cwe,
-        ),
-    ]
-
-    manifest = {"generated_at": retrieved, "sources": []}
-    for source, title, license_name, url, license_url, sha256, entries in packs:
+    for source, title, license_name, url, license_url, parser in SOURCE_SPECS:
+        if source not in selected_set:
+            continue
+        raw = fetch(url)
+        entries = parser(raw)
+        if not entries:
+            raise SystemExit(f"source {source!r} produced no entries")
+        sha256 = digest(raw)
         write_json(
             PACK_DIR / f"{source}.json",
             {
@@ -215,32 +316,32 @@ def main() -> int:
                 "entries": entries,
             },
         )
-        manifest["sources"].append(
-            {
-                "source": source,
-                "title": title,
-                "license": license_name,
-                "license_url": license_url,
-                "source_url": url,
-                "retrieved_at": retrieved,
-                "sha256": sha256,
-                "entries": len(entries),
-                "data_file": f"crates/apex-knowledge/data/{source}.json",
-            }
-        )
+        updated_manifest_entries[source] = {
+            "source": source,
+            "title": title,
+            "license": license_name,
+            "license_url": license_url,
+            "source_url": url,
+            "retrieved_at": retrieved,
+            "sha256": sha256,
+            "entries": len(entries),
+            "data_file": f"crates/apex-knowledge/data/{source}.json",
+        }
+        built_counts.append((source, len(entries)))
 
-    write_json(DATA / "sources.json", manifest)
+    manifest = {
+        "generated_at": retrieved,
+        "sources": [
+            updated_manifest_entries[name]
+            for name in valid_names
+            if name in updated_manifest_entries
+        ],
+    }
+    write_json(manifest_path, manifest)
+    write_licenses(selected_set)
 
-    LICENSES.mkdir(parents=True, exist_ok=True)
-    (LICENSES / "ATTACK-LICENSE.txt").write_bytes(fetch(ATTACK_LICENSE_URL).replace(b"\r\n", b"\n"))
-    (LICENSES / "WSTG-LICENSE.txt").write_bytes(fetch(WSTG_LICENSE_URL).replace(b"\r\n", b"\n"))
-    (LICENSES / "CWE-TERMS.html").write_bytes(fetch(CWE_TERMS_URL).replace(b"\r\n", b"\n"))
-    (LICENSES / "CWE-TERMS.txt").write_text(CWE_TERMS_TEXT, encoding="utf-8", newline="\n")
-    (LICENSES / "CWE-TERMS.url").write_text(CWE_TERMS_URL + "\n", encoding="utf-8", newline="\n")
-
-    print(f"attack: {len(attack)} entries")
-    print(f"wstg:   {len(wstg)} entries")
-    print(f"cwe:    {len(cwe)} entries")
+    for source, count in built_counts:
+        print(f"{source + ':':8s} {count} entries")
     print(f"wrote {PACK_DIR}, {DATA} and {LICENSES}")
     return 0
 

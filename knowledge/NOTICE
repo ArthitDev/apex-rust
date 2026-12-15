@@ -23,5 +23,11 @@ MITRE CWE
   Terms: knowledge/licenses/CWE-TERMS.txt
   Source: https://cwe.mitre.org/data/csv/1000.csv
 
+MITRE CAPEC
+  Copyright © 2007-2026 The MITRE Corporation. This work is reproduced and
+  distributed with the permission of The MITRE Corporation.
+  Terms: knowledge/licenses/CAPEC-TERMS.txt
+  Source: https://capec.mitre.org/data/xml/capec_latest.xml
+
 The canonical text and the full license terms are at the URL in each entry and
 in knowledge/licenses/.

@@ -55,6 +55,15 @@ pub fn builtin_knowledge_pack() -> Vec<ApexKnowledgeEntry> {
             url: "https://cwe.mitre.org/data/definitions/89.html".to_string(),
             truncated: false,
         },
+        ApexKnowledgeEntry {
+            id: "CAPEC-66".to_string(),
+            source: "capec".to_string(),
+            name: "SQL Injection".to_string(),
+            category: "Standard".to_string(),
+            description: "This attack exploits target software that constructs SQL statements based on user input.".to_string(),
+            url: "https://capec.mitre.org/data/definitions/66.html".to_string(),
+            truncated: false,
+        },
     ]
 }
 
@@ -64,36 +73,34 @@ pub fn search_knowledge(
     limit: usize,
 ) -> anyhow::Result<(Vec<ApexKnowledgeEntry>, usize)> {
     let src = source.trim().to_ascii_lowercase();
-    if !matches!(src.as_str(), "attack" | "wstg" | "cwe") {
-        anyhow::bail!("source must be one of attack, wstg, cwe");
-    }
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        anyhow::bail!("query is required");
-    }
-    let lim = if limit == 0 { 5 } else { limit.min(20) };
-    let matched: Vec<ApexKnowledgeEntry> = builtin_knowledge_pack()
+    let pack = apex_support::knowledge::default_pack().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (entries, total) = pack
+        .search(&src, query, limit)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let matched = entries
         .into_iter()
-        .filter(|e| {
-            e.source == src
-                && (e.id.to_ascii_lowercase().contains(&q)
-                    || e.name.to_ascii_lowercase().contains(&q)
-                    || e.description.to_ascii_lowercase().contains(&q))
+        .map(|e| ApexKnowledgeEntry {
+            id: e.id,
+            source: src.clone(),
+            name: e.name,
+            category: e.category.join(", "),
+            description: e.description,
+            url: e.url,
+            truncated: e.truncated,
         })
         .collect();
-    let total = matched.len();
-    Ok((matched.into_iter().take(lim).collect(), total))
+    Ok((matched, total))
 }
 
 pub fn knowledge_lookup_tool() -> Arc<dyn ApexCoreTool> {
     let mut props = Map::new();
     props.insert(
         "source".to_string(),
-        str_prop("taxonomy to search: attack, wstg or cwe"),
+        str_prop("taxonomy to search: attack, wstg, cwe or capec"),
     );
     props.insert(
         "query".to_string(),
-        str_prop("entry id (for example T1190, WSTG-ATHN-01, CWE-79) or keywords"),
+        str_prop("entry id (for example T1190, WSTG-ATHN-01, CWE-79, CAPEC-66) or keywords"),
     );
     props.insert(
         "limit".to_string(),
@@ -101,7 +108,7 @@ pub fn knowledge_lookup_tool() -> Arc<dyn ApexCoreTool> {
     );
     Arc::new(ApexSpecTool {
         name: "knowledge_lookup".to_string(),
-        description: "Look up a stable security taxonomy entry by id or keyword. Sources: attack (MITRE ATT&CK technique), wstg (OWASP Web Security Testing Guide test), cwe (MITRE Common Weakness Enumeration). Use it to choose a test or technique while planning, or to cite an id when reporting a finding or fact. Returns id, name, category, a capped description and the canonical url; truncated=true means the full text is at the url. Read-only.".to_string(),
+        description: "Look up a stable security taxonomy entry by id or keyword. Sources: attack (MITRE ATT&CK technique), wstg (OWASP Web Security Testing Guide test), cwe (MITRE Common Weakness Enumeration), capec (MITRE Common Attack Pattern Enumeration and Classification). Use it to choose a test or technique while planning, or to cite an id when reporting a finding or fact. Returns id, name, category, a capped description and the canonical url; truncated=true means the full text is at the url. Read-only.".to_string(),
         input_schema: obj_schema(props, &["source", "query"]),
         read_only: true,
         concurrency_safe: true,

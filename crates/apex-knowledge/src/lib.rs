@@ -9,6 +9,7 @@ use thiserror::Error;
 const ATTACK_JSON: &[u8] = include_bytes!("../data/attack.json");
 const WSTG_JSON: &[u8] = include_bytes!("../data/wstg.json");
 const CWE_JSON: &[u8] = include_bytes!("../data/cwe.json");
+const CAPEC_JSON: &[u8] = include_bytes!("../data/capec.json");
 
 #[derive(Debug, Error)]
 pub enum KnowledgeError {
@@ -115,6 +116,7 @@ pub fn load() -> Result<Pack, KnowledgeError> {
         ("attack", ATTACK_JSON),
         ("wstg", WSTG_JSON),
         ("cwe", CWE_JSON),
+        ("capec", CAPEC_JSON),
     ] {
         let file: File =
             serde_json::from_slice(raw).map_err(|source| KnowledgeError::Parse {
@@ -277,8 +279,13 @@ mod tests {
     fn test_load_sources() {
         let p = load().unwrap();
         let names = p.source_names();
-        assert_eq!(names, vec!["attack", "cwe", "wstg"]);
-        let min_counts = HashMap::from([("attack", 600), ("wstg", 100), ("cwe", 900)]);
+        assert_eq!(names, vec!["attack", "capec", "cwe", "wstg"]);
+        let min_counts = HashMap::from([
+            ("attack", 600),
+            ("capec", 500),
+            ("wstg", 100),
+            ("cwe", 900),
+        ]);
         for name in names {
             let info = p.source_info(&name).unwrap();
             assert!(
@@ -305,6 +312,7 @@ mod tests {
                 "CWE-79",
                 "Improper Neutralization of Input During Web Page Generation",
             ),
+            ("capec", "CAPEC-66", "SQL Injection"),
         ] {
             let (matches, _) = p.search(source, id, 1).unwrap();
             assert_eq!(matches.len(), 1);
@@ -319,6 +327,10 @@ mod tests {
         let (matches, total) = p.search("wstg", "default credentials", 5).unwrap();
         assert!(total > 0 && !matches.is_empty());
         assert_eq!(matches[0].id, "WSTG-ATHN-01");
+
+        let (capec_matches, capec_total) = p.search("capec", "sql injection", 5).unwrap();
+        assert!(capec_total > 0 && !capec_matches.is_empty());
+        assert!(capec_matches.iter().any(|m| m.id == "CAPEC-66"));
     }
 
     #[test]

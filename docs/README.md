@@ -92,7 +92,7 @@
 
 - **Egress Guard:** [`egress-guard/README.th.md`](../egress-guard/README.th.md)
 - **Hardening:** [`hardening/README.th.md`](../hardening/README.th.md)
-- **Knowledge Base (ATT&CK / CWE / WSTG):** [`knowledge/README.th.md`](../knowledge/README.th.md)
+- **Knowledge Base (ATT&CK / CWE / WSTG / CAPEC):** [`knowledge/README.th.md`](../knowledge/README.th.md)
 - **Side Question:** [`sidequestion/README.th.md`](../sidequestion/README.th.md) · [`CONTEXT_BUDGET.th.md`](../sidequestion/CONTEXT_BUDGET.th.md) · [`VALIDATION.th.md`](../sidequestion/VALIDATION.th.md)
 - **Wordlists:** [`wordlists/README.th.md`](../wordlists/README.th.md)
 - **Scripts:** [`benchmark`](../scripts/benchmark/README.th.md) · [`sql`](../scripts/sql/README.th.md) · [`submission_review`](../scripts/submission_review/README.th.md)

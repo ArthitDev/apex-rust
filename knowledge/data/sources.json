@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-24",
+  "generated_at": "2026-12-15",
   "sources": [
     {
       "source": "attack",
@@ -33,6 +33,17 @@
       "sha256": "b3b8fc1bb6e2398ce4f1a7b0f5f74949f6cd568a26190d203e1103c3aafa6ff5",
       "entries": 956,
       "data_file": "crates/apex-knowledge/data/cwe.json"
+    },
+    {
+      "source": "capec",
+      "title": "MITRE Common Attack Pattern Enumeration and Classification",
+      "license": "MITRE CAPEC Terms of Use",
+      "license_url": "https://capec.mitre.org/about/termsofuse.html",
+      "source_url": "https://capec.mitre.org/data/xml/capec_latest.xml",
+      "retrieved_at": "2026-12-15",
+      "sha256": "70279a2dff0cb0ad79e546adb07828335a704ad5210e047e09e986172fc9e34d",
+      "entries": 559,
+      "data_file": "crates/apex-knowledge/data/capec.json"
     }
   ]
 }
