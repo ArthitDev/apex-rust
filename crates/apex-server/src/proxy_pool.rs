@@ -3,13 +3,18 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::warn;
 
 use apex_db::proxy_pool::{
     normalize_proxy_address, ProxyPoolEdit, ProxyPoolEntry, GLOBAL_PROXY_SETTING,
 };
 use apex_db::DbError;
+use apex_sandbox::never::{nat64_embedded_v4, unmap_ip};
+use apex_sandbox::policy::is_default_denied_addr;
 
 use crate::error::{ok_json, ApiError, ApiResult};
 use crate::Server;
@@ -18,6 +23,16 @@ pub const MASKED_SECRET_PREFIX: &str = "__masked__";
 pub const APPLY_OK: &str = "ok";
 pub const APPLY_FAILED: &str = "failed";
 pub const APPLY_SKIPPED: &str = "skipped";
+
+/// Operator allowlist environment variable shared with LLM/embedding endpoint
+/// guards (`crates/apex-server/src/handlers/llm.rs`). Comma-separated `host`
+/// or `host:port` entries permit private/RFC1918 proxy checks.
+pub const PROXY_PRIVATE_ENDPOINTS_ENV: &str = "APEX_LLM_PRIVATE_ENDPOINTS";
+
+const PROXY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const PROXY_ERR_NOT_ALLOWED: &str = "proxy address is not allowed";
+const PROXY_ERR_UNREACHABLE: &str = "proxy unreachable";
+const PROXY_ERR_TIMED_OUT: &str = "proxy check timed out";
 
 /// Reports how a global proxy change was propagated across runtime subsystems.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,8 +272,221 @@ pub async fn proxy_pool_delete(
     ok_json(json!({ "deleted": id }))
 }
 
+/// Returns `true` when `ip` is a non-public address that proxy-pool checks
+/// refuse unless explicitly allowlisted via [`PROXY_PRIVATE_ENDPOINTS_ENV`].
+/// Reuses `apex_sandbox` IP-classification helpers (`unmap_ip`,
+/// `nat64_embedded_v4`, `is_default_denied_addr`).
+pub(crate) fn proxy_ip_is_denied(ip: IpAddr) -> bool {
+    let ip = unmap_ip(ip);
+    if let IpAddr::V6(v6) = ip {
+        if let Some(v4) = nat64_embedded_v4(v6) {
+            return is_default_denied_addr(IpAddr::V4(v4));
+        }
+        // 6to4 (2002::/16): judge by the embedded IPv4 address.
+        let segs = v6.segments();
+        if segs[0] == 0x2002 {
+            let inner = Ipv4Addr::new(
+                (segs[1] >> 8) as u8,
+                segs[1] as u8,
+                (segs[2] >> 8) as u8,
+                segs[2] as u8,
+            );
+            return is_default_denied_addr(IpAddr::V4(inner));
+        }
+    }
+    is_default_denied_addr(ip)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProxyTarget {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) host_port: String,
+}
+
+/// Normalizes a parsed proxy host: strips IPv6 brackets and trailing FQDN root
+/// dots, lowercases, and unmaps IPv4-mapped IPv6 addresses.
+pub(crate) fn normalize_proxy_host(raw_host: &str) -> String {
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => unmap_ip(ip).to_string(),
+        Err(_) => host,
+    }
+}
+
+pub(crate) fn parse_proxy_target(parsed: &url::Url) -> Option<ProxyTarget> {
+    let host = normalize_proxy_host(parsed.host_str()?);
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port_or_known_default().unwrap_or_else(|| {
+        if parsed.scheme().eq_ignore_ascii_case("socks5")
+            || parsed.scheme().eq_ignore_ascii_case("socks5h")
+        {
+            1080
+        } else {
+            80
+        }
+    });
+    let host_port = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    Some(ProxyTarget {
+        host,
+        port,
+        host_port,
+    })
+}
+
+pub(crate) fn proxy_allow_set(allow_raw: &str) -> HashSet<String> {
+    allow_raw
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(crate) fn proxy_target_is_allowlisted(t: &ProxyTarget, allow: &HashSet<String>) -> bool {
+    allow.contains(&t.host_port) || allow.contains(&t.host)
+}
+
+pub(crate) fn proxy_target_is_non_public(t: &ProxyTarget) -> bool {
+    match t.host.parse::<IpAddr>() {
+        Ok(ip) => proxy_ip_is_denied(ip),
+        Err(_) => t.host == "localhost" || !t.host.contains('.'),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProxyAddrDecision {
+    Allow,
+    Empty,
+    Denied(IpAddr),
+}
+
+/// Pure policy decision over a target's resolved socket addresses.
+/// Every resolved address must pass unless the target is explicitly allowlisted.
+pub(crate) fn decide_proxy_addrs(addrs: &[SocketAddr], allowlisted: bool) -> ProxyAddrDecision {
+    if addrs.is_empty() {
+        return ProxyAddrDecision::Empty;
+    }
+    if !allowlisted {
+        for sa in addrs {
+            if proxy_ip_is_denied(sa.ip()) {
+                return ProxyAddrDecision::Denied(sa.ip());
+            }
+        }
+    }
+    ProxyAddrDecision::Allow
+}
+
+async fn resolve_allowed_proxy_addrs_with<F, Fut>(
+    id: i64,
+    target: &ProxyTarget,
+    allow_raw: &str,
+    deadline: tokio::time::Instant,
+    mut lookup: F,
+) -> Result<Vec<SocketAddr>, &'static str>
+where
+    F: FnMut(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    let allow = proxy_allow_set(allow_raw);
+    let allowlisted = proxy_target_is_allowlisted(target, &allow);
+
+    if let Ok(ip) = target.host.parse::<IpAddr>() {
+        let addrs = vec![SocketAddr::new(ip, target.port)];
+        return match decide_proxy_addrs(&addrs, allowlisted) {
+            ProxyAddrDecision::Allow => Ok(addrs),
+            ProxyAddrDecision::Denied(denied_ip) => {
+                warn!(
+                    id,
+                    host = %target.host,
+                    port = target.port,
+                    denied_ip = %denied_ip,
+                    "[proxy-pool] check refused non-public proxy address"
+                );
+                Err(PROXY_ERR_NOT_ALLOWED)
+            }
+            ProxyAddrDecision::Empty => Err(PROXY_ERR_UNREACHABLE),
+        };
+    }
+
+    if !allowlisted && proxy_target_is_non_public(target) {
+        warn!(
+            id,
+            host = %target.host,
+            port = target.port,
+            "[proxy-pool] check refused non-public proxy hostname"
+        );
+        return Err(PROXY_ERR_NOT_ALLOWED);
+    }
+
+    let addrs = match tokio::time::timeout_at(
+        deadline,
+        lookup(target.host.clone(), target.port),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(e)) => {
+            warn!(
+                id,
+                host = %target.host,
+                port = target.port,
+                err = %e,
+                "[proxy-pool] DNS lookup failed"
+            );
+            return Err(PROXY_ERR_UNREACHABLE);
+        }
+        Err(_) => {
+            warn!(
+                id,
+                host = %target.host,
+                port = target.port,
+                "[proxy-pool] DNS lookup timed out"
+            );
+            return Err(PROXY_ERR_TIMED_OUT);
+        }
+    };
+
+    match decide_proxy_addrs(&addrs, allowlisted) {
+        ProxyAddrDecision::Allow => Ok(addrs),
+        ProxyAddrDecision::Empty => {
+            warn!(
+                id,
+                host = %target.host,
+                port = target.port,
+                "[proxy-pool] DNS lookup returned no addresses"
+            );
+            Err(PROXY_ERR_UNREACHABLE)
+        }
+        ProxyAddrDecision::Denied(denied_ip) => {
+            warn!(
+                id,
+                host = %target.host,
+                port = target.port,
+                denied_ip = %denied_ip,
+                "[proxy-pool] check refused resolved non-public proxy address"
+            );
+            Err(PROXY_ERR_NOT_ALLOWED)
+        }
+    }
+}
+
 /// Probes a stored proxy pool entry by ID (never accepting a user-supplied URL in the body)
 /// via a bounded TCP connect + proxy parser validation, then records `last_check_at`/`last_check_ok`.
+///
+/// Resolves the normalized proxy host once, checks every resolved address against the shared
+/// `apex-sandbox` non-public IP policy (honouring `APEX_LLM_PRIVATE_ENDPOINTS` for private/RFC1918
+/// proxies), dials only the checked `SocketAddr` list without a second DNS lookup, and returns
+/// only generic error messages to the client.
 pub async fn proxy_pool_check(
     State(srv): State<Arc<Server>>,
     Path(id): Path<i64>,
@@ -273,34 +501,67 @@ pub async fn proxy_pool_check(
         .map_err(map_proxy_pool_err)?;
     let parsed = url::Url::parse(&entry.address)
         .map_err(|_| ApiError::bad_request("stored proxy address is malformed"))?;
-    let host = parsed.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
-    let port = parsed.port_or_known_default().unwrap_or_else(|| {
-        if parsed.scheme().eq_ignore_ascii_case("socks5") {
-            1080
-        } else {
-            80
-        }
-    });
+    let target = parse_proxy_target(&parsed)
+        .ok_or_else(|| ApiError::bad_request("stored proxy address is malformed"))?;
     let mut check_ok = false;
     let mut error_msg: Option<String> = None;
     if reqwest::Proxy::all(&entry.address).is_err() {
+        warn!(
+            id,
+            host = %target.host,
+            port = target.port,
+            "[proxy-pool] stored proxy URL rejected by proxy parser"
+        );
         error_msg = Some("invalid proxy URL".to_string());
     } else {
-        let target = format!("{host}:{port}");
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            tokio::net::TcpStream::connect(&target),
+        let allow_raw = std::env::var(PROXY_PRIVATE_ENDPOINTS_ENV).unwrap_or_default();
+        let deadline = tokio::time::Instant::now() + PROXY_CHECK_TIMEOUT;
+        match resolve_allowed_proxy_addrs_with(
+            id,
+            &target,
+            &allow_raw,
+            deadline,
+            |host, port| async move {
+                tokio::net::lookup_host((host.as_str(), port))
+                    .await
+                    .map(|iter| iter.collect::<Vec<SocketAddr>>())
+            },
         )
         .await
         {
-            Ok(Ok(_stream)) => {
-                check_ok = true;
+            Ok(addrs) => {
+                match tokio::time::timeout_at(
+                    deadline,
+                    tokio::net::TcpStream::connect(addrs.as_slice()),
+                )
+                .await
+                {
+                    Ok(Ok(_stream)) => {
+                        check_ok = true;
+                    }
+                    Ok(Err(e)) => {
+                        warn!(
+                            id,
+                            host = %target.host,
+                            port = target.port,
+                            err = %e,
+                            "[proxy-pool] TCP connect failed"
+                        );
+                        error_msg = Some(PROXY_ERR_UNREACHABLE.to_string());
+                    }
+                    Err(_) => {
+                        warn!(
+                            id,
+                            host = %target.host,
+                            port = target.port,
+                            "[proxy-pool] TCP connect timed out"
+                        );
+                        error_msg = Some(PROXY_ERR_TIMED_OUT.to_string());
+                    }
+                }
             }
-            Ok(Err(e)) => {
-                error_msg = Some(format!("proxy unreachable: {e}"));
-            }
-            Err(_) => {
-                error_msg = Some("proxy check timed out".to_string());
+            Err(msg) => {
+                error_msg = Some(msg.to_string());
             }
         }
     }
@@ -449,5 +710,180 @@ mod tests {
         let internal = map_proxy_pool_err(DbError::Other("secret://leak@db:5432".into()));
         assert_eq!(internal.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(internal.message, "proxy pool store error");
+    }
+
+    #[test]
+    fn proxy_addr_decision_refuses_non_public_and_allows_public() {
+        let sa = |s: &str| -> SocketAddr { s.parse().expect("valid socket addr") };
+
+        // Required pure-function cases:
+        // 127.0.0.1 refused
+        assert_eq!(
+            decide_proxy_addrs(&[sa("127.0.0.1:8080")], false),
+            ProxyAddrDecision::Denied("127.0.0.1".parse().unwrap())
+        );
+        // ::ffff:127.0.0.1 refused
+        assert_eq!(
+            decide_proxy_addrs(&[sa("[::ffff:127.0.0.1]:8080")], false),
+            ProxyAddrDecision::Denied("::ffff:127.0.0.1".parse().unwrap())
+        );
+        // 169.254.169.254 refused
+        assert_eq!(
+            decide_proxy_addrs(&[sa("169.254.169.254:80")], false),
+            ProxyAddrDecision::Denied("169.254.169.254".parse().unwrap())
+        );
+        // 64:ff9b::7f00:1 refused
+        assert_eq!(
+            decide_proxy_addrs(&[sa("[64:ff9b::7f00:1]:8080")], false),
+            ProxyAddrDecision::Denied("64:ff9b::7f00:1".parse().unwrap())
+        );
+        // A public IP allowed
+        assert_eq!(
+            decide_proxy_addrs(&[sa("93.184.216.34:8080")], false),
+            ProxyAddrDecision::Allow
+        );
+
+        // Additional coverage: RFC1918, IPv6 loopback, 6to4, empty, and mixed answers.
+        assert!(matches!(
+            decide_proxy_addrs(&[sa("10.0.0.5:3128")], false),
+            ProxyAddrDecision::Denied(_)
+        ));
+        assert!(matches!(
+            decide_proxy_addrs(&[sa("[::1]:1080")], false),
+            ProxyAddrDecision::Denied(_)
+        ));
+        assert!(matches!(
+            decide_proxy_addrs(&[sa("[2002:7f00:1::]:8080")], false),
+            ProxyAddrDecision::Denied(_)
+        ));
+        assert_eq!(decide_proxy_addrs(&[], false), ProxyAddrDecision::Empty);
+        // Every resolved address must pass: public + private is refused.
+        assert_eq!(
+            decide_proxy_addrs(&[sa("93.184.216.34:8080"), sa("127.0.0.1:8080")], false),
+            ProxyAddrDecision::Denied("127.0.0.1".parse().unwrap())
+        );
+        // Allowlisted private/RFC1918 proxy is permitted.
+        assert_eq!(
+            decide_proxy_addrs(&[sa("10.0.0.5:3128")], true),
+            ProxyAddrDecision::Allow
+        );
+    }
+
+    #[test]
+    fn proxy_target_normalizes_trailing_dots_and_unmaps_ipv6() {
+        let dotted_loopback =
+            parse_proxy_target(&url::Url::parse("http://alice:s3cr3t@127.0.0.1.:8080").unwrap())
+                .unwrap();
+        assert_eq!(dotted_loopback.host, "127.0.0.1");
+        assert_eq!(dotted_loopback.port, 8080);
+        assert_eq!(dotted_loopback.host_port, "127.0.0.1:8080");
+        assert!(proxy_target_is_non_public(&dotted_loopback));
+
+        let dotted_localhost =
+            parse_proxy_target(&url::Url::parse("http://LOCALHOST..:8080").unwrap()).unwrap();
+        assert_eq!(dotted_localhost.host, "localhost");
+        assert!(proxy_target_is_non_public(&dotted_localhost));
+
+        let mapped =
+            parse_proxy_target(&url::Url::parse("socks5://[::ffff:127.0.0.1]:1080").unwrap())
+                .unwrap();
+        assert_eq!(mapped.host, "127.0.0.1");
+        assert_eq!(mapped.host_port, "127.0.0.1:1080");
+        assert!(proxy_target_is_non_public(&mapped));
+
+        let dotted_domain =
+            parse_proxy_target(&url::Url::parse("https://Proxy.Example.COM.").unwrap()).unwrap();
+        assert_eq!(dotted_domain.host, "proxy.example.com");
+        assert_eq!(dotted_domain.port, 443);
+        assert!(!proxy_target_is_non_public(&dotted_domain));
+
+        let allow = proxy_allow_set("10.0.0.5:3128, internal-proxy.corp");
+        let rfc1918_ok =
+            parse_proxy_target(&url::Url::parse("http://10.0.0.5:3128").unwrap()).unwrap();
+        let rfc1918_other_port =
+            parse_proxy_target(&url::Url::parse("http://10.0.0.5:8080").unwrap()).unwrap();
+        let host_ok =
+            parse_proxy_target(&url::Url::parse("http://internal-proxy.corp:8888").unwrap())
+                .unwrap();
+        assert!(proxy_target_is_allowlisted(&rfc1918_ok, &allow));
+        assert!(!proxy_target_is_allowlisted(&rfc1918_other_port, &allow));
+        assert!(proxy_target_is_allowlisted(&host_ok, &allow));
+    }
+
+    #[tokio::test]
+    async fn resolve_allowed_proxy_addrs_checks_every_resolved_addr_and_allowlist() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        // Public host resolving to mixed public + loopback is refused.
+        let target =
+            parse_proxy_target(&url::Url::parse("http://rebind.example.com.:8080").unwrap())
+                .unwrap();
+        let err = resolve_allowed_proxy_addrs_with(0, &target, "", deadline, |host, port| async move {
+            assert_eq!(host, "rebind.example.com");
+            Ok(vec![
+                SocketAddr::new("93.184.216.34".parse().unwrap(), port),
+                SocketAddr::new("127.0.0.1".parse().unwrap(), port),
+            ])
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, PROXY_ERR_NOT_ALLOWED);
+
+        // Public host resolving to public IP returns exact checked SocketAddrs.
+        let ok_addrs =
+            resolve_allowed_proxy_addrs_with(0, &target, "", deadline, |_host, port| async move {
+                Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), port)])
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            ok_addrs,
+            vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 8080)]
+        );
+
+        // Empty DNS answer returns generic "proxy unreachable".
+        let empty_err =
+            resolve_allowed_proxy_addrs_with(0, &target, "", deadline, |_host, _port| async move {
+                Ok(Vec::new())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(empty_err, PROXY_ERR_UNREACHABLE);
+
+        // DNS failure returns generic "proxy unreachable" (no OS error text).
+        let dns_err =
+            resolve_allowed_proxy_addrs_with(0, &target, "", deadline, |_host, _port| async move {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "nxdomain"))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(dns_err, PROXY_ERR_UNREACHABLE);
+
+        // Allowlisted RFC1918 proxy succeeds without DNS.
+        let rfc1918 =
+            parse_proxy_target(&url::Url::parse("http://10.1.2.3:3128").unwrap()).unwrap();
+        assert_eq!(
+            resolve_allowed_proxy_addrs_with(0, &rfc1918, "", deadline, |_h, _p| async move {
+                panic!("IP literal should not invoke DNS lookup");
+            })
+            .await
+            .unwrap_err(),
+            PROXY_ERR_NOT_ALLOWED
+        );
+        let allowed_rfc1918 = resolve_allowed_proxy_addrs_with(
+            0,
+            &rfc1918,
+            "10.1.2.3:3128",
+            deadline,
+            |_h, _p| async move {
+                panic!("IP literal should not invoke DNS lookup");
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            allowed_rfc1918,
+            vec![SocketAddr::new("10.1.2.3".parse().unwrap(), 3128)]
+        );
     }
 }
