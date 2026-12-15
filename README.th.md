@@ -2,132 +2,153 @@
   <img src="docs/assets/apex-logo.png" width="160" alt="โลโก้ APEX">
 </p>
 
-# APEX
+<h1 align="center">APEX</h1>
 
-[English](README.md) · [สารบัญเอกสาร](docs/README.md) · [คู่มือผู้ร่วมพัฒนา](CONTRIBUTING.th.md) · [นโยบายความปลอดภัย](SECURITY.th.md)
+<p align="center">
+  แพลตฟอร์มเอเจนต์หลายตัวสำหรับประเมินความปลอดภัยระบบที่<strong>ได้รับอนุญาต</strong> ติดตั้งบนเซิร์ฟเวอร์ของคุณเอง และย้อนดูหลักฐานของทุกข้อค้นพบได้
+</p>
 
-APEX เป็นแพลตฟอร์มที่ติดตั้งบนเซิร์ฟเวอร์ของคุณเอง ใช้เอเจนต์หลายตัวร่วมกันประเมินความปลอดภัยของระบบที่ได้รับอนุญาต ในแต่ละงาน ผู้ตรวจสอบสามารถย้อนดูประวัติการทำงาน เปิดหลักฐานที่รองรับข้อค้นพบ ตรวจไฟล์ และดูปริมาณโทเคนที่ใช้ได้จากที่เดียว
+<p align="center">
+  <a href="https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml"><img src="https://github.com/dek1billiontoken/apex/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/dek1billiontoken/apex?label=release" alt="Latest release"></a>
+</p>
 
-ฝั่งเซิร์ฟเวอร์พัฒนาด้วย Rust และจัดเก็บข้อมูลใน PostgreSQL ส่วนแดชบอร์ดใช้ Next.js 16 และ React 19 โครงการนี้เริ่มจากการนำ [ARTEX](https://github.com/BaaRai/ARTEX) มาเขียนใหม่ด้วย Rust
+<p align="center">
+  <a href="README.md">English</a> · <a href="docs/README.md">สารบัญเอกสาร</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.th.md">คู่มือผู้ร่วมพัฒนา</a> · <a href="SECURITY.th.md">นโยบายความปลอดภัย</a>
+</p>
+
+---
+
+APEX ใช้ทีมเอเจนต์ LLM ทดสอบเป้าหมายที่คุณได้รับอนุญาต Planner แตกเป้าหมายออกเป็น Intent, Worker ลงมือทำใน Sandbox ที่แยกจากกัน และทุก Request ที่ส่งออกไปจะผ่าน Recording Proxy ข้อค้นพบแต่ละข้อจึงผูกกับทราฟฟิก ไฟล์ และเหตุผลที่รองรับ ผู้ตรวจสอบตรวจผลได้เองโดยไม่ต้องเชื่อตามที่เอเจนต์บอก
+
+ฝั่งเซิร์ฟเวอร์เป็น Rust workspace (edition 2024) บน PostgreSQL ส่วนแดชบอร์ดใช้ Next.js 16 และ React 19 โครงการนี้เริ่มจากการนำ [ARTEX](https://github.com/BaaRai/ARTEX) มาเขียนใหม่ด้วย Rust
+
+> [!IMPORTANT]
+> ใช้ APEX กับระบบที่คุณเป็นเจ้าของหรือได้รับอนุญาตเป็นลายลักษณ์อักษรเท่านั้น หากพบช่องโหว่ใน APEX ให้รายงานแบบไม่เปิดเผยตาม[นโยบายความปลอดภัย](SECURITY.th.md)
 
 ![แดชบอร์ด APEX](docs/assets/dashboard.png)
 
-## ตรวจงานย้อนหลัง
+## ความสามารถหลัก
 
-| อยากรู้อะไร | เปิดดูที่ไหน |
+**เอเจนต์และการวางแผน**
+- บทบาท Planner, Worker, Main agent และ Reporter พร้อมงบโทเคน/จำนวนรอบต่อ Task และต่อ Intent
+- Mentor ช่วยดึง Worker ที่วนซ้ำ (Poll, Failure, Repeat loop) กลับมาก่อนที่ Guard จะหยุดงาน
+- กราฟคู่: **Asset graph** ที่ใช้ร่วมกันข้าม Task และ **Exploration graph** ที่บันทึกประวัติของแต่ละ Task ([สถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md))
+- ฝังฐานความรู้ MITRE ATT&CK, OWASP WSTG, CWE และ CAPEC มาในตัว พร้อม [Skills](skills/) สำหรับ Recon, SAST, Nuclei, Ghidra, REA และอื่นๆ
+
+**การควบคุมและความปลอดภัย**
+- Target gate และการอนุมัติขอบเขต: Host นอกขอบเขตถูกปฏิเสธก่อนเครื่องมือจะทำงาน
+- กฎ Intercept (`allow` / `ask` / `deny`) ให้ Operator อนุมัติ และ **Turbo mode** ที่บันทึก Audit สำหรับการรันแบบไม่มีคนเฝ้า
+- Sandbox ของ Worker บน Docker หรือ Kubernetes พร้อมนโยบาย Egress และขอบเขตกั้นผลลัพธ์ที่ไม่น่าเชื่อถือจากเครื่องมือ
+- Endpoint ของ LLM, Embedding และ Proxy ป้องกัน SSRF: ที่อยู่ภายในต้องระบุใน `APEX_LLM_PRIVATE_ENDPOINTS` ก่อน
+
+**ทราฟฟิกและหลักฐาน**
+- Recording proxy แบบ HTTP(S)/MITM และ SOCKS5 พร้อม Replay, ส่งออก HAR, กฎ Rewrite และ Tamper hooks
+- แผนที่ Endpoint ที่ดักได้ และการเทียบ Response ระหว่างตัวตนสำหรับทดสอบสิทธิ์การเข้าถึง
+- ข้อค้นพบผูกกับหลักฐานและ Exchange ที่ดักได้ ส่งออกรายงาน Markdown และ **SARIF 2.1.0**
+
+**ความจำและ White-box**
+- Semantic memory ข้าม Task เก็บข้อค้นพบและบทเรียน ใช้ Embedder ในเครื่องเป็นค่าเริ่มต้น
+- ดึง Route จากซอร์สโค้ด (Express, Next.js, FastAPI/Flask, Axum/Actix, Gin/Echo/Fiber, Spring Boot) มาเทียบกับทราฟฟิกจริง เพื่อหาจุดบอดและ Endpoint ที่ไม่มีในโค้ด
+
+**การปฏิบัติการ**
+- `apex scan` และ GitHub Action สำหรับกั้น CI/CD ตามข้อค้นพบ
+- Task archive เก็บบนดิสก์หรือ S3-compatible ตรวจ SHA-256 ก่อนใช้งาน
+- การแจ้งเตือน (รวม Microsoft Teams), Chat bridge, สรุปงานด้วย Dreamer และลบทราฟฟิกเก่าตามรอบ
+
+## เริ่มต้นใช้งาน
+
+ต้องมี Docker พร้อม Compose และพอร์ต `8787` (แดชบอร์ด/API) กับ `8788` (Recording proxy) ต้องว่าง
+
+```sh
+scripts/quickstart.sh              # build และเปิดระบบ (ครั้งแรกใช้เวลาสักพัก)
+scripts/quickstart.sh --ollama     # ใช้ Ollama บนเครื่อง host เป็น LLM
+scripts/quickstart.sh --down       # ปิดระบบ
+```
+
+1. เปิด <http://127.0.0.1:8787>
+2. กรอก One-time setup token: `grep '^APEX_SETUP_TOKEN=' .env.quickstart`
+3. ตั้งรหัสผ่าน Operator แล้วเลือกโมเดลที่ **System → LLM** และสร้าง Task แรก
+
+Quickstart เปิดพอร์ตเฉพาะ Loopback และเก็บความลับไว้ใน `.env.quickstart` (ห้าม commit) การติดตั้งแบบใช้งานจริงด้วย `docker-compose.yml` ดูได้ที่[คู่มือติดตั้ง](docs/getting-started/INSTALL.th.md) [คู่มือ Quickstart](docs/operations/quickstart.th.md) และ[คู่มือปฏิบัติการ](docs/operations/OPS.th.md)
+
+### รันจากซอร์สโค้ด
+
+```sh
+cargo run --bin apex -- -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788   # Backend
+cd web && npm ci && npm run dev                                      # แดชบอร์ดที่ :5173
+```
+
+`./dev.sh` เปิดทั้งสองอย่างพร้อมกัน Backend ต้องใช้ PostgreSQL ตั้งค่าด้วย `APEX_PG_DSN` หรือตัวแปร `APEX_PG_*` (ดูหัวข้อลำดับความสำคัญของการตั้งค่าใน[คู่มือปฏิบัติการ](docs/operations/OPS.th.md))
+
+## โครงสร้างโปรเจกต์
+
+| ตำแหน่ง | เนื้อหา |
 | --- | --- |
-| ระหว่างทำงานเกิดอะไรขึ้นบ้าง | ไทม์ไลน์แสดงกิจกรรมและการเปลี่ยนสถานะตามลำดับเวลา |
-| มีระบบใดปรากฏในหลายงาน | Asset Graph รวมรายการระบบที่พบร่วมกัน ส่วน Exploration Graph แสดงประวัติของแต่ละงาน |
-| ข้อค้นพบนี้มีหลักฐานอะไร | เปิดข้อค้นพบเพื่อดูหลักฐานและข้อมูลการรับส่งที่บันทึกไว้ |
-| งานใดใช้โทเคนมากที่สุด | ดูยอดการใช้โทเคนแยกตามงานและเซสชัน |
-| จะเปิดงานที่เก็บไว้ได้อย่างไร | หน้ารายการ Archive แสดงที่จัดเก็บ ความคืบหน้า และสาเหตุเมื่อดำเนินการไม่สำเร็จ |
+| `crates/apex-cli` | ไบนารี `apex` และคำสั่ง `apex scan` สำหรับ CI |
+| `crates/apex-server` | Axum HTTP API, Orchestration, Agent session, Tool registry |
+| `crates/apex-agent` | Planner, Worker, Main agent, Tools, Mentor, Semantic memory, การดึง Route จากซอร์ส |
+| `crates/apex-db` | การจัดเก็บ PostgreSQL, `schema.sql` และ `migrations/` แบบเพิ่มอย่างเดียว |
+| `crates/apex-traffic` | Recording/MITM/SOCKS5 proxy, Replay, ที่เก็บ Raw TCP/UDP |
+| `crates/apex-sandbox`, `apex-runner`, `apex-egress-proxy` | การรัน Worker บน Docker/Kubernetes และนโยบาย Egress |
+| `crates/apex-guard`, `apex-intercept` | Target gate และ Approval hooks |
+| `crates/apex-report`, `apex-evidence` | รายงาน, ส่งออก SARIF และที่เก็บหลักฐาน |
+| `crates/apex-knowledge` | ฐานความรู้ ATT&CK / WSTG / CWE / CAPEC ที่ฝังในตัว |
+| `web/` | แดชบอร์ด Next.js รองรับ 7 ภาษา |
+| `skills/`, `docs/`, `deploy/`, `scripts/` | Skills ของเอเจนต์, เอกสาร (ส่วนใหญ่ภาษาไทย), ไฟล์ Deploy, สคริปต์ปฏิบัติการ |
 
-ใช้ APEX เฉพาะกับระบบที่คุณเป็นเจ้าของหรือได้รับอนุญาตให้ตรวจสอบอย่างชัดเจน หากพบปัญหาด้านความปลอดภัยของโครงการ ดูช่องทางแจ้งแบบส่วนตัวได้ใน [นโยบายความปลอดภัย](SECURITY.th.md)
+## การพัฒนา
 
-## เก็บงานและกู้คืนข้อมูล
-
-แพ็กเกจของแต่ละงานประกอบด้วยข้อมูลจาก PostgreSQL ไฟล์ใน Workspace ไฟล์ชั่วคราวที่แยกเก็บไว้บนดิสก์ และบันทึกการสนทนาของงานนั้น ระบบเก็บแพ็กเกจไว้ในเครื่องตามค่าเริ่มต้น หรือเลือกใช้บริการที่รองรับ S3 ได้ ไฟล์ต้นฉบับใน Workspace ยังอยู่บนดิสก์ จึงควรเผื่อพื้นที่สำหรับทั้งต้นฉบับและสำเนา
-
-1. **เลือกงานที่หยุดพักหรือสิ้นสุดแล้ว** เมื่อสั่ง Archive ระบบจะสร้างไฟล์ `.tar.gz` อ่านกลับ และตรวจ SHA-256 ก่อนแสดงสถานะพร้อมใช้ ข้อมูลฐานข้อมูลในรูป JSON มีขนาดได้สูงสุด 1 GiB
-2. **ตรวจผลทีละรายการ** สถานะเข้าคิวหมายถึงระบบรับคำขอแล้ว การเก็บงานอาจยังล้มเหลวระหว่างประมวลผลได้ เมื่อเลือกหลายงานพร้อมกัน แดชบอร์ดจะแจ้งรายการที่เข้าคิวไม่สำเร็จ
-3. **กู้ไฟล์ที่หายไป** ระบบจะข้ามไฟล์ที่เนื้อหาตรงกันและเก็บไฟล์ที่เพิ่มภายหลังไว้ หากชื่อซ้ำแต่เนื้อหาต่างกัน ระบบจะหยุดและแจ้งตำแหน่งไฟล์ หากต้องการใช้ฉบับในแพ็กเกจ ให้ย้ายไฟล์ที่แก้ไขไปเก็บที่อื่นก่อนลองใหม่
-4. **ตรวจผลหลังการกู้คืน** เมื่อฐานข้อมูลยืนยันการกู้คืนแล้ว ระบบจะลบแพ็กเกจ หากลบไม่สำเร็จ การลองใหม่จะดำเนินการต่อเฉพาะขั้นตอนที่ค้างอยู่ แพ็กเกจเก่าที่มีเพียง `snapshot.json` กู้คืนได้เฉพาะข้อมูลในฐานข้อมูล
-
-รายละเอียดการตั้งค่า S3 ประเภทไฟล์ที่รองรับ และการกู้คืนเมื่องานหยุดกลางทางอยู่ใน [คู่มือจัดเก็บ Task Archive](docs/operations/task-archive-storage.th.md)
-
-## ทดสอบการเปลี่ยนแปลง
-
-เริ่มจากโฟลเดอร์หลักของโครงการ ใช้ Rust ที่รองรับ edition 2024 ส่วนการทดสอบหน้าเว็บต้องใช้ Node.js 20 ขึ้นไปและ npm
+โค้ด Rust มีส่วนที่ใช้ได้เฉพาะ Unix จึงต้อง build และทดสอบบน Linux หรือในคอนเทนเนอร์
 
 ```sh
-cargo test -p apex-guard
-cargo test -p apex-server --lib task_archives::
+scripts/verify.sh                 # ชุดเดียวกับ CI; --full เพิ่ม workspace tests และ web build
+cargo test --workspace            # ตั้ง APEX_TEST_DATABASE_URL เพื่อรวมเทสต์ PostgreSQL
 ```
 
-ชุดทดสอบการกู้คืนจะสร้างและลบฐานข้อมูลชั่วคราว ให้ตั้ง `APEX_TEST_DATABASE_URL` ให้ชี้ไปยัง PostgreSQL สำหรับทดสอบโดยใช้บัญชีที่สร้างฐานข้อมูลได้ หากไม่ได้ตั้งตัวแปรนี้ ระบบจะข้ามการทดสอบฐานข้อมูล
-
-```sh
-cargo test -p apex-server --test pg_server task_archive_file_
-```
-
-หากต้องการทดสอบ S3 ให้ตั้งค่าบักเก็ตชั่วคราวบนบริการ S3 ที่รับการเชื่อมต่อผ่าน loopback ตามคู่มือจัดเก็บ ตั้ง `APEX_TEST_LOCAL_S3=1` แล้วรันเคส `task_archive_s3_workspace_round_trip` ในชุด `pg_server`
+ฝั่งเว็บต้องใช้ Node.js 20 ขึ้นไป
 
 ```sh
 cd web
 npm ci
 npm run test:i18n
-node --import ./scripts/register-alias.mjs --test src/lib/api-compat.test.mjs
-npx playwright install chromium
-npm run test:e2e
+npx next typegen && npx tsc --noEmit
+npm run test:e2e                  # Playwright ใช้ API response จำลอง
 ```
 
-Playwright เปิดเว็บเซิร์ฟเวอร์ในเครื่องและใช้คำตอบจำลองจาก API เพื่อทดสอบหน้าเข้าสู่ระบบกับการเลือกภาษา หากมี Chromium อยู่แล้ว ระบุพาธผ่าน `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` ได้
+กติกาการร่วมพัฒนา (Migration แบบเพิ่มอย่างเดียว, คีย์ i18n, ขั้นตอนออกรุ่น) อยู่ใน [AGENTS.md](AGENTS.md) และ [CONTRIBUTING.th.md](CONTRIBUTING.th.md)
 
-## เปรียบเทียบการเปิดและคัดลอกรายงาน
+## เอกสาร
 
-ใช้ Chromium เปิดรายการงาน เลือกงานตัวอย่าง เปิดแท็บ Report แล้วกด Copy สคริปต์ตรวจ SHA-256 ของข้อความในคลิปบอร์ดเทียบกับรายงานตัวอย่างของแต่ละเว็บ
+| หัวข้อ | คู่มือ |
+| --- | --- |
+| เริ่มต้นใช้งาน | [ติดตั้ง](docs/getting-started/INSTALL.th.md) · [Quickstart](docs/operations/quickstart.th.md) · [ปฏิบัติการ](docs/operations/OPS.th.md) |
+| สถาปัตยกรรม | [สถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md) · [Semantic memory และ White-box](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md) |
+| ความปลอดภัย | [Sandbox](docs/security/SANDBOX.th.md) · [การเข้าถึงเครือข่าย](docs/security/network-access.th.md) · [Turbo mode และ Dreamer](docs/operations/turbo-and-dreamer.th.md) |
+| ทราฟฟิก | [ผูกหลักฐาน](docs/traffic/vulnerability-traffic-evidence.th.md) · [Surface และ Identity diff](docs/traffic/traffic-surface-and-identity-diff.th.md) · [HAR](docs/traffic/traffic-har.th.md) |
+| การเชื่อมต่อ | [CI/CD และ SARIF](docs/integrations/ci-cd-sarif.th.md) · [Ghidra](docs/integrations/ghidra.th.md) · [Chat bridge](docs/integrations/chat-bridge.th.md) |
+| Archive | [การจัดเก็บ Task archive](docs/operations/task-archive-storage.th.md) |
 
-| ค่ามัธยฐานรอบแรก (มิลลิวินาที) | [APEX `31e17e5`](https://github.com/dek1billiontoken/apex/commit/31e17e549f9d9ff4d40decc4cee69a599ef11966) | [ARTEX `ad8d12f`](https://github.com/BaaRai/ARTEX/commit/ad8d12f8b18c9621a5ba92374dc6d07366f5af85) |
-| --- | ---: | ---: |
-| โหลดรายการงาน | 2,022.5 | 2,185.5 |
-| เปิดรายละเอียดงาน | 1,261 | 1,377 |
-| เปิดรายงาน | 377 | 392.5 |
-| คัดลอกและอ่านคลิปบอร์ด | 122 | 124 |
-| **รวมทั้งรอบ** | **3,790** | **4,166** |
-| เวลารวมต่ำสุดถึงสูงสุด | 3,553–9,085 | 3,530–4,925 |
-| ผ่าน | 10/10 | 10/10 |
-
-[ผลรอบแรก](scripts/benchmark/report-ui/baseline.json) และ [ผลทดสอบซ้ำ](scripts/benchmark/report-ui/repeat.json) ผ่านทั้งสองเว็บ ชุดทดสอบซ้ำใช้เวลารวมมัธยฐาน APEX 3.9265 วินาที และ ARTEX 4.1250 วินาที แต่ละชุดตัดรอบอุ่นเครื่องออกหนึ่งรอบต่อเว็บ แล้วสลับลำดับเว็บที่เริ่มก่อนจนครบ 10 คู่ เวลารวมวัดแยกในแต่ละรอบ
-
-ใช้ Chromium 156 บนเครื่องเดียวกันกับ Next.js โหมดพัฒนา ปิดแคช HTTP และใช้ข้อมูลจำลอง ผลนี้วัดเฉพาะหน้าจอรายงาน ยังสรุปความเร็วของเซิร์ฟเวอร์ โมเดล หรือระบบใช้งานจริงไม่ได้
+สารบัญทั้งหมดอยู่ที่ [docs/README.md](docs/README.md)
 
 <details>
-<summary>วิธีรันชุดทดสอบและดูผลเดิม</summary>
+<summary>ผล Benchmark หน้า Report เทียบกับ ARTEX</summary>
 
-เปิดสองเทอร์มินัลที่โฟลเดอร์ web ของแต่ละโปรเจกต์ตามรุ่นในตาราง ใช้ Node.js 20 ขึ้นไปและรัน `npm ci` ในแต่ละโฟลเดอร์ก่อน จากนั้นใช้คำสั่งที่ตรงกับเว็บนั้น
+Chromium เปิดรายการ Task เลือก Task ตัวอย่าง เปิด Report แล้วคัดลอก จากนั้นตรวจ SHA-256 ของ Clipboard เทียบกับ Markdown อ้างอิง ค่ามัธยฐานจากการสลับลำดับ 10 คู่บนเครื่องเดียว (Next.js dev server, ข้อมูลจำลอง, ปิด HTTP cache)
 
-```sh
-# APEX
-NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3131
-# ARTEX
-NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 3132
-```
+| ขั้นตอน (ms) | [APEX `31e17e5`](https://github.com/dek1billiontoken/apex/commit/31e17e549f9d9ff4d40decc4cee69a599ef11966) | [ARTEX `ad8d12f`](https://github.com/BaaRai/ARTEX/commit/ad8d12f8b18c9621a5ba92374dc6d07366f5af85) |
+| --- | ---: | ---: |
+| โหลดรายการ Task | 2,022.5 | 2,185.5 |
+| เปิดรายละเอียด Task | 1,261 | 1,377 |
+| เปิด Report | 377 | 392.5 |
+| คัดลอกและอ่าน Clipboard | 122 | 124 |
+| **ทั้งขั้นตอน** | **3,790** | **4,166** |
 
-เปิดเทอร์มินัลที่สามจากรากของ APEX รุ่นที่มี[สคริปต์นี้](scripts/benchmark/report-ui/compare.py) และใช้ Python 3 ใน virtual environment
-
-```sh
-python -m pip install playwright==1.62.0
-python -m playwright install chromium
-python scripts/benchmark/report-ui/compare.py
-```
-
-ผลใหม่อยู่ใน `report-ui-results.json` หากต้องการอ่านผลเดิมโดยไม่เปิดเว็บหรือไม่ติดตั้ง Playwright ให้ใช้คำสั่งนี้
-
-```sh
-python scripts/benchmark/report-ui/compare.py --summary scripts/benchmark/report-ui/baseline.json
-```
+ทั้งสองแอปผ่าน 10/10 ทั้ง[รอบแรก](scripts/benchmark/report-ui/baseline.json)และ[รอบซ้ำ](scripts/benchmark/report-ui/repeat.json) ผลนี้วัดเฉพาะหน้า Report ไม่ได้สะท้อนประสิทธิภาพของ Backend, โมเดล หรือระบบจริง ทำซ้ำได้ด้วย [`compare.py`](scripts/benchmark/report-ui/compare.py) ([วิธีใช้](scripts/benchmark/README.th.md))
 
 </details>
 
-## ความสามารถและคู่มือ
+## สัญญาอนุญาต
 
-- **SARIF 2.1.0 และ CI/CD (`apex scan`):** ส่งออก Findings เป็น SARIF 2.1.0 ผ่าน `crates/apex-report/src/sarif.rs` และ `GET /api/exploration/findings/export?format=sarif` รวมถึงปุ่มส่งออก SARIF บนแดชบอร์ด คำสั่ง `apex scan` (`crates/apex-cli/src/scan.rs`) และ GitHub Action ใน `deploy/github-action/action.yml` ใช้รัน APEX ใน Pipeline ได้ ดูรายละเอียดใน[คู่มือ CI/CD และ SARIF](docs/integrations/ci-cd-sarif.th.md) ([English](docs/integrations/ci-cd-sarif.md))
-- **Semantic Memory ข้าม Task:** เก็บความรู้และข้อค้นพบข้ามงานในตาราง `semantic_memory` (`crates/apex-db/migrations/0033_semantic_memory.sql`, `crates/apex-db/src/semantic_memory.rs`, `crates/apex-agent/src/semantic_memory.rs`) โดยแผง Semantic Memory บนแดชบอร์ดเรียก `/api/memory/search`, `/api/memory/index-task/{id}`, `/api/memory/stats` และ `/api/memory/{id}` (`crates/apex-server/src/handlers/memory.rs`) ดู[คู่มือ Semantic Memory และ White-Box](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md)
-- **เชื่อมโยง White-Box กับทราฟฟิกจริง:** เทียบ Source routes กับทราฟฟิกที่บันทึกไว้ด้วยข้อมูล Provenance จาก `crates/apex-db/migrations/0034_asset_source_provenance.sql`, `crates/apex-db/src/source_surface.rs`, `crates/apex-agent/src/source_surface.rs` และ `crates/apex-server/src/handlers/source_surface.rs` (`/api/tasks/{id}/source-routes`, `/api/tasks/{id}/source-surface-diff`) พร้อมแผง Source-Surface Diff บนแดชบอร์ดและ `skills/codeaudit/SKILL.md` ที่อัปเกรดแล้ว ดู[คู่มือ Semantic Memory และ White-Box](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md)
-- **Quickstart แบบ All-in-One:** เริ่มระบบครบชุดด้วย `docker-compose.quickstart.yml` และ `scripts/quickstart.sh` ดู[คู่มือ Quickstart](docs/operations/quickstart.th.md)
-
-## แผนที่โค้ดและเอกสาร
-
-| ส่วนที่สนใจ | จุดเริ่มต้น |
-| --- | --- |
-| สถาปัตยกรรมและข้อมูล | [คู่มือสถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md) · [โครงสร้าง PostgreSQL](crates/apex-db/schema.sql) |
-| การเก็บและกู้คืนงาน | [ตัวจัดการงาน](crates/apex-server/src/task_archives.rs) · [การจัดการไฟล์](crates/apex-server/src/task_archives/workspace.rs) · [Object Storage](crates/apex-archivestore) |
-| SARIF และ CI/CD | [ตัวส่งออก SARIF](crates/apex-report/src/sarif.rs) · [`apex scan`](crates/apex-cli/src/scan.rs) · [GitHub Action](deploy/github-action/action.yml) · [คู่มือ (TH)](docs/integrations/ci-cd-sarif.th.md) · [คู่มือ (EN)](docs/integrations/ci-cd-sarif.md) |
-| Semantic Memory และ Source Surface | [Memory store](crates/apex-db/src/semantic_memory.rs) · [Module](crates/apex-agent/src/semantic_memory.rs) · [Memory API](crates/apex-server/src/handlers/memory.rs) · [Source Surface API](crates/apex-server/src/handlers/source_surface.rs) · [คู่มือ](docs/architecture/SEMANTIC_MEMORY_AND_WHITEBOX.th.md) |
-| Quickstart | [Docker Compose](docker-compose.quickstart.yml) · [สคริปต์](scripts/quickstart.sh) · [คู่มือ](docs/operations/quickstart.th.md) |
-| แดชบอร์ดและ API | [โค้ดหน้าเว็บ](web/src) · [ตัวแปลงคำตอบจาก API](web/src/lib/api-compat.ts) · [รายงานตรวจ API](docs/architecture/FRONTEND_PARITY_REPORT.md) |
-| การทดสอบ | [PostgreSQL](crates/apex-server/tests/pg_server.rs) · [เบราว์เซอร์](web/e2e) · [ขั้นตอน CI](.github/workflows/ci.yml) |
-
-## สัญญาอนุญาตและที่มา
-
-APEX เผยแพร่ภายใต้สัญญาอนุญาต GNU Affero General Public License v3 (`AGPL-3.0-only`) โดยระบุตรงกันทั้งในไฟล์ [LICENSE](LICENSE) และ [Cargo.toml](Cargo.toml) อ่านที่มาของการนำ ARTEX มาเขียนใหม่ได้ใน [Pull Request แรกของโครงการ](https://github.com/dek1billiontoken/apex/pull/1)
+APEX ใช้สัญญาอนุญาต [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`) ฐานความรู้ที่ฝังมาใช้เงื่อนไขของต้นทาง ดู [`knowledge/NOTICE`](knowledge/NOTICE) ประวัติโครงการ: [การพูดคุยเรื่องการพอร์ตครั้งแรก](https://github.com/dek1billiontoken/apex/pull/1)
