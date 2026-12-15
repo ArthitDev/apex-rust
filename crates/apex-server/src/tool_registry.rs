@@ -28,6 +28,8 @@ use apex_agent::ctx::AgentContext;
 use apex_agent::finding_workflow::hint_traffic_schema;
 use apex_agent::runinfo::{RunInfo, with_run_info};
 use apex_agent::sandbox::ApexSandboxRunInfo;
+use apex_agent::semantic_memory::recall_memory_tool_definition;
+use apex_agent::source_surface::{correlate_code_traffic_descriptor, ingest_source_routes_descriptor};
 use apex_agent::toolcatalog::{builtin_tool_seeds, inject_defaults};
 use apex_db::DB;
 use apex_db::config::MCPTool as DbMcpTool;
@@ -260,6 +262,42 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
     ]
 }
 
+/// Descriptors for the white-box source-surface and cross-task semantic-memory
+/// tools the live server adapters expose to planner/worker runs.
+pub fn extended_agent_tool_descriptors() -> Vec<ToolDescriptor> {
+    let agents: &'static [&'static str] = &["planner", "worker"];
+    let mut out = Vec::new();
+    let (_, description, schema) = ingest_source_routes_descriptor();
+    out.push(ToolDescriptor {
+        name: "ingest_source_routes",
+        description,
+        schema,
+        agents,
+    });
+    let (_, description, schema) = correlate_code_traffic_descriptor();
+    out.push(ToolDescriptor {
+        name: "correlate_code_traffic",
+        description,
+        schema,
+        agents,
+    });
+    let def = recall_memory_tool_definition();
+    out.push(ToolDescriptor {
+        name: "recall_similar_memory",
+        description: def
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("Recall similar findings and lessons from past tasks.")
+            .to_string(),
+        schema: def
+            .get("input_schema")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+        agents,
+    });
+    out
+}
+
 /// Seeds every tool of the registry (idempotent; first insert only, the
 /// per-flag upgrades preserve operator edits) and runs the finding schema
 /// upgrades. Mirrors the Go `wireTools` + `seedOrchestrationTools` sequence.
@@ -292,6 +330,14 @@ pub async fn seed_tools(srv: &Server) {
             .await
         {
             warn!(tool = t.name, err = %e, "[tools] seed failed");
+        }
+    }
+    for t in &extended_agent_tool_descriptors() {
+        if let Err(e) = pg
+            .seed_tool(t.name, &t.description, &t.schema, &json!(t.agents))
+            .await
+        {
+            warn!(tool = t.name, err = %e, "[tools] seed extended tool failed");
         }
     }
     seed_finding_traffic_tools(pg, &descriptors).await;
@@ -1612,6 +1658,25 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{}/mcp", addr.port())
+    }
+
+    #[test]
+    fn extended_agent_descriptors_cover_source_surface_and_memory_tools() {
+        let list = extended_agent_tool_descriptors();
+        let names: Vec<&str> = list.iter().map(|d| d.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "ingest_source_routes",
+                "correlate_code_traffic",
+                "recall_similar_memory"
+            ]
+        );
+        for d in &list {
+            assert!(d.agents.contains(&"planner") && d.agents.contains(&"worker"));
+            assert!(!d.description.is_empty());
+            assert!(d.schema.is_object());
+        }
     }
 
     #[test]

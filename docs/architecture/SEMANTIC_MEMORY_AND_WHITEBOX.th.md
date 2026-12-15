@@ -197,8 +197,11 @@ Tools สำหรับ Agent:
 
 | Tool | Read-only | Input |
 | :--- | :--- | :--- |
-| `ingest_source_routes` | ไม่ใช่ (อาจเขียน Facts) | `path`, `max_files`, `record_facts` (เริ่มต้น `true`, บันทึก Route เป็น `tool_output` Fact แบบ Dedup เมื่อมี Exploration graph) → `total_routes`, `truncated`, `by_framework`, `routes`, และ `facts_written`/`facts_existing`/`fact_errors` |
+| `ingest_source_routes` | ไม่ใช่ (อาจเขียน Facts) | `path`, `max_files`, `record_facts` (เริ่มต้น `true`, บันทึก Route เป็น `tool_output` Fact แบบ Dedup เมื่อมี Exploration graph), `repo_name` (ไม่บังคับ) → `total_routes`, `truncated`, `by_framework`, `routes`, `routes_upserted`, และ `facts_written`/`facts_existing`/`fact_errors` |
 | `correlate_code_traffic` | ใช่ | `source_path`, `max_files`, `code_routes` (ถ้าไม่ส่งจะสแกน `source_path`), `live_endpoints` (จำเป็น), `include_matched` → `total_code_routes`, `total_live_endpoints`, `matched_count`, `untested_count`, `shadow_count`, `untested_code_routes`, `shadow_live_endpoints`, และ `summary_markdown` |
+| `recall_similar_memory` | ใช่ | `query` (จำเป็น), `tech_stack` (ไม่บังคับ), `entry_kind` (`finding`/`lesson`), `limit` (1–50, ค่าเริ่มต้น 5) → ข้อความ Provenance tag `[Memory #<id> | kind=… | score=…]` จากความจำข้าม Task (ไม่รวม Task ปัจจุบัน) |
+
+Tool ทั้งสามถูก seed ลงตาราง `tools` และผูกกับ `planner`/`worker` โดย `tool_registry::seed_tools`; Adapter ฝั่ง Server อยู่ใน `agent_tools.rs` — `ingest_source_routes` บันทึก Route ลง `source_routes` และ Facts (เมื่อมี Task context), `recall_similar_memory` ค้นผ่าน `SemanticMemoryStore` + `LocalHashEmbedder`
 
 ### 2.4 REST API: `/api/tasks/{id}/source-routes` และ `/api/tasks/{id}/source-surface-diff`
 

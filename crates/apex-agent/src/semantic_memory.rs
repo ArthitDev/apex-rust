@@ -387,6 +387,14 @@ fn embedding_target(raw: &str) -> Option<Result<EmbeddingTarget, String>> {
     Some((|| {
         let u = url::Url::parse(raw)
             .map_err(|e| format!("invalid embedding endpoint URL: {e}"))?;
+        match u.scheme() {
+            "http" | "https" => {}
+            other => {
+                return Err(format!(
+                    "embedding endpoint must use http or https, got {other:?}"
+                ));
+            }
+        }
         let Some(host_raw) = u.host_str() else {
             return Err("invalid embedding endpoint URL: missing host".to_string());
         };
@@ -836,6 +844,10 @@ mod tests {
             "http://[2002:7f00:1::]/",
             "http://localhost/",
             "http://localhost:8080/",
+            "ftp://example.com/v1",
+            "file:///etc/passwd",
+            "gopher://example.com/",
+            "ws://example.com/v1",
         ] {
             assert!(
                 validate_embedding_endpoint_url_with(url, "").is_err(),
@@ -848,6 +860,7 @@ mod tests {
     fn ssrf_accepts_public_ollama_and_allowlisted() {
         assert!(validate_embedding_endpoint_url_with("https://api.openai.com/v1/embeddings", "").is_ok());
         assert!(validate_embedding_endpoint_url_with("https://example.com/v1/embeddings", "").is_ok());
+        assert!(validate_embedding_endpoint_url_with("HTTP://example.com/v1/embeddings", "").is_ok());
         assert!(validate_embedding_endpoint_url_with("http://127.0.0.1:11434/v1", "").is_ok());
         assert!(validate_embedding_endpoint_url_with("http://localhost:11434/v1", "").is_ok());
         assert!(

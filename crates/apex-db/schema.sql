@@ -1714,3 +1714,54 @@ CREATE TABLE IF NOT EXISTS task_dreamer_activity (
     activity_id BIGINT NOT NULL,
     PRIMARY KEY (task_id, activity_id)
 );
+
+-- Cross-Task Semantic Memory (mirrors migration 0033).
+CREATE TABLE IF NOT EXISTS semantic_memory_entries (
+    id              BIGSERIAL PRIMARY KEY,
+    source_task_id  TEXT NOT NULL DEFAULT '',
+    entry_kind      TEXT NOT NULL
+                    CONSTRAINT semantic_memory_entries_kind_valid
+                    CHECK (entry_kind IN ('lesson', 'finding', 'dreamer_batch', 'technique')),
+    title           TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    tags            TEXT[] NOT NULL DEFAULT '{}',
+    tech_stack      TEXT[] NOT NULL DEFAULT '{}',
+    content_hash    TEXT NOT NULL UNIQUE
+                    CONSTRAINT semantic_memory_entries_hash_valid
+                    CHECK (content_hash ~ '^[0-9a-f]{64}$'),
+    embedding       REAL[] NOT NULL DEFAULT '{}',
+    embedding_dim   INTEGER NOT NULL DEFAULT 0 CHECK (embedding_dim >= 0),
+    embedding_model TEXT NOT NULL DEFAULT '',
+    confidence      REAL NOT NULL DEFAULT 1.0,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_memory_entry_kind ON semantic_memory_entries (entry_kind);
+CREATE INDEX IF NOT EXISTS idx_semantic_memory_source_task_id ON semantic_memory_entries (source_task_id);
+CREATE INDEX IF NOT EXISTS idx_semantic_memory_tags ON semantic_memory_entries USING GIN (tags);
+CREATE INDEX IF NOT EXISTS idx_semantic_memory_tech_stack ON semantic_memory_entries USING GIN (tech_stack);
+CREATE INDEX IF NOT EXISTS idx_semantic_memory_created_at ON semantic_memory_entries (created_at DESC);
+
+-- White-Box Source Route Provenance (mirrors migration 0034).
+CREATE TABLE IF NOT EXISTS source_routes (
+    id                  BIGSERIAL PRIMARY KEY,
+    task_id             TEXT NOT NULL,
+    asset_id            BIGINT,
+    repo_name           TEXT NOT NULL DEFAULT '',
+    file_path           TEXT NOT NULL,
+    line_number         INTEGER NOT NULL DEFAULT 0,
+    http_method         TEXT NOT NULL DEFAULT 'ANY',
+    route_pattern       TEXT NOT NULL,
+    normalized_template TEXT NOT NULL,
+    handler_symbol      TEXT NOT NULL DEFAULT '',
+    auth_middleware     TEXT NOT NULL DEFAULT '',
+    params_json         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    linked_exchange_ids BIGINT[] NOT NULL DEFAULT '{}',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_source_routes_identity
+    ON source_routes (task_id, http_method, normalized_template, file_path, line_number);
+CREATE INDEX IF NOT EXISTS idx_source_routes_task_id ON source_routes (task_id);
+CREATE INDEX IF NOT EXISTS idx_source_routes_normalized_template ON source_routes (normalized_template);
+CREATE INDEX IF NOT EXISTS idx_source_routes_asset_id ON source_routes (asset_id);

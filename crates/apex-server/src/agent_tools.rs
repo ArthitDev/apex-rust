@@ -19,6 +19,16 @@ use apex_agent::budget::{
     BudgetRound, IntentMeter, WORKER_BUDGET_WRAPUP, budget_wrapup_blocks,
     check_planner_budget_pre_tool_use,
 };
+use apex_agent::core::ApexToolContext;
+use apex_agent::semantic_memory::{
+    Embedder, LocalHashEmbedder, RecallItem, format_recall_for_planner,
+    recall_memory_tool_definition,
+};
+use apex_agent::source_surface::{
+    correlate_code_traffic_descriptor, ingest_source_routes_descriptor,
+    run_correlate_code_traffic, run_ingest_source_routes,
+};
+use apex_db::semantic_memory::SemanticMemoryQuery;
 use apex_agent::tools::{
     ApexToolSet, FACT_PROVENANCE_OPERATOR, FACT_PROVENANCE_RECORDED, FACT_PROVENANCE_UNVERIFIED,
     FACT_SOURCE_INFERENCE, FACT_SOURCE_OPERATOR_INPUT, FACT_SOURCE_TARGET_RESPONSE,
@@ -158,6 +168,27 @@ pub fn descriptor(name: &str) -> Option<(String, String, Value)> {
         "goal_met" => ts.goal_met(),
         "report_finding" => ts.add_finding(),
         "record_fact" => ts.record_fact(),
+        "ingest_source_routes" => {
+            let (_, d, s) = ingest_source_routes_descriptor();
+            return Some((name.to_string(), d, s));
+        }
+        "correlate_code_traffic" => {
+            let (_, d, s) = correlate_code_traffic_descriptor();
+            return Some((name.to_string(), d, s));
+        }
+        "recall_similar_memory" => {
+            let def = recall_memory_tool_definition();
+            let d = def
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let s = def
+                .get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+            return Some((name.to_string(), d, s));
+        }
         _ => {
             if let Some(d) = crate::agent_builtin_tools::builtin_descriptor(name) {
                 return Some(d);
@@ -941,6 +972,278 @@ async fn report_finding(c: &ToolCtx, input: Value) -> Result<String, String> {
     ))
 }
 
+fn agent_toolset_for(c: &ToolCtx) -> ApexToolSet {
+    let ts = ApexToolSet::new(None, &c.worker);
+    ts.set_work_base(&c.run_dir.to_string_lossy());
+    ts
+}
+
+fn agent_tool_context_for(c: &ToolCtx) -> ApexToolContext {
+    ApexToolContext {
+        working_dir: c.run_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    }
+}
+
+async fn run_server_ingest_source_routes(c: &ToolCtx, input: Value) -> Result<String, String> {
+    let ts = agent_toolset_for(c);
+    let tc = agent_tool_context_for(c);
+    let res = run_ingest_source_routes(&ts, input.clone(), Some(&tc))
+        .map_err(|e| e.to_string())?;
+    if res.is_error {
+        return Err(res.flatten().to_string());
+    }
+    let mut out: Value = serde_json::from_str(res.flatten())
+        .map_err(|e| format!("invalid ingest_source_routes result: {e}"))?;
+    let routes = out
+        .get("routes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if c.task_id > 0 && !routes.is_empty() {
+        let repo_name = s_of(&input, "repo_name");
+        let task_id = c.task_id.to_string();
+        let persisted: Vec<apex_db::source_surface::SourceRoute> = routes
+            .iter()
+            .filter_map(|r| {
+                let file_path = r.get("file_path").and_then(Value::as_str)?.trim().to_string();
+                let route_pattern = r.get("route_pattern").and_then(Value::as_str)?.trim().to_string();
+                if file_path.is_empty() || route_pattern.is_empty() {
+                    return None;
+                }
+                let http_method = apex_db::source_surface::normalize_http_method(
+                    r.get("http_method").and_then(Value::as_str).unwrap_or("ANY"),
+                );
+                let line_number = r.get("line_number").and_then(Value::as_i64).unwrap_or(0) as i32;
+                Some(apex_db::source_surface::SourceRoute {
+                    task_id: task_id.clone(),
+                    repo_name: repo_name.clone(),
+                    file_path,
+                    line_number,
+                    http_method,
+                    normalized_template: apex_db::source_surface::normalize_route_template(
+                        &route_pattern,
+                    ),
+                    route_pattern,
+                    handler_symbol: r
+                        .get("handler_symbol")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    auth_middleware: r
+                        .get("auth_middleware")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if !persisted.is_empty() {
+            c.env
+                .db
+                .upsert_source_routes(&persisted)
+                .await
+                .map_err(|e| format!("persist source routes failed: {e}"))?;
+            out["routes_upserted"] = json!(persisted.len());
+        }
+    }
+
+    let record_facts = input
+        .get("record_facts")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if record_facts && c.task_id > 0 && !routes.is_empty() {
+        let st = c.store();
+        let mut seen = HashSet::new();
+        let mut before = 0i64;
+        loop {
+            let (nodes, more) = st
+                .list_by_kind_page(KIND_FACT, before, 500)
+                .await
+                .map_err(|e| e.to_string())?;
+            for n in &nodes {
+                let summary = n.payload.get("summary").and_then(Value::as_str).unwrap_or("");
+                let detail = n.payload.get("detail").and_then(Value::as_str).unwrap_or("");
+                seen.insert(format!("{summary}\0{detail}"));
+            }
+            let Some(last) = nodes.last() else { break };
+            before = last.id;
+            if !more {
+                break;
+            }
+        }
+        let mut written = 0usize;
+        let mut existing = 0usize;
+        let mut errs: Vec<String> = Vec::new();
+        for r in &routes {
+            let http_method = r.get("http_method").and_then(Value::as_str).unwrap_or("ANY");
+            let route_pattern = r.get("route_pattern").and_then(Value::as_str).unwrap_or("");
+            let file_path = r.get("file_path").and_then(Value::as_str).unwrap_or("");
+            let line_number = r.get("line_number").and_then(Value::as_i64).unwrap_or(0);
+            let summary = format!(
+                "Code route {} {} ({}:{})",
+                http_method, route_pattern, file_path, line_number
+            );
+            let detail = json!({
+                "file_path": file_path,
+                "line_number": line_number,
+                "http_method": http_method,
+                "route_pattern": route_pattern,
+                "handler_symbol": r.get("handler_symbol").and_then(Value::as_str).unwrap_or(""),
+                "auth_middleware": r.get("auth_middleware").and_then(Value::as_str).unwrap_or(""),
+                "framework": r.get("framework").and_then(Value::as_str).unwrap_or(""),
+            })
+            .to_string();
+            let key = format!("{summary}\0{detail}");
+            if !seen.insert(key) {
+                existing += 1;
+                continue;
+            }
+            let payload = json!({
+                "summary": summary,
+                "source": FACT_SOURCE_TOOL_OUTPUT,
+                "confidence": "observed",
+                "detail": detail,
+            });
+            match st
+                .add_node(KIND_FACT, &payload, 5, "confirmed", &c.worker, &[])
+                .await
+            {
+                Ok(_) => written += 1,
+                Err(e) => errs.push(e.to_string()),
+            }
+        }
+        out["facts_written"] = json!(written);
+        out["facts_existing"] = json!(existing);
+        if !errs.is_empty() {
+            out["fact_errors"] = json!(errs);
+        }
+    }
+
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
+async fn run_server_recall_memory(c: &ToolCtx, input: Value) -> Result<String, String> {
+    let query = s_of(&input, "query");
+    if query.is_empty() {
+        return Err("query is required".into());
+    }
+    if query.chars().count() > 4000 {
+        return Err("query must be at most 4000 characters".into());
+    }
+    let entry_kind = match input
+        .get("entry_kind")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        Some(k) if k == "finding" || k == "lesson" => Some(k),
+        Some(k) => return Err(format!("invalid entry_kind {k:?}: expected finding or lesson")),
+        None => None,
+    };
+    let limit = input
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(5)
+        .clamp(1, 50);
+    let mut tech_stack: Vec<String> = Vec::new();
+    if let Some(arr) = input.get("tech_stack").and_then(Value::as_array) {
+        for item in arr {
+            let Some(raw) = item.as_str() else { continue };
+            let cleaned = raw.trim().to_ascii_lowercase();
+            if !cleaned.is_empty() && !tech_stack.contains(&cleaned) && tech_stack.len() < 32 {
+                tech_stack.push(cleaned);
+            }
+        }
+    }
+    let embedder = LocalHashEmbedder::new();
+    let query_embedding = embedder
+        .embed(&query)
+        .await
+        .map_err(|e| format!("embedding failed: {e}"))?;
+    let req = SemanticMemoryQuery {
+        query_text: query,
+        query_embedding,
+        entry_kind,
+        exclude_task_id: (c.task_id > 0).then(|| c.task_id.to_string()),
+        tech_stack_any: tech_stack,
+        min_score: None,
+        limit,
+        ..Default::default()
+    };
+    let hits = c
+        .env
+        .db
+        .semantic_memory()
+        .search(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    let items: Vec<RecallItem> = hits
+        .into_iter()
+        .map(|h| RecallItem {
+            id: h.entry.id,
+            title: h.entry.title,
+            content: h.entry.content,
+            tags: h.entry.tags,
+            entry_kind: h.entry.entry_kind,
+            score: h.score,
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok("No matching memories found.".to_string());
+    }
+    Ok(format_recall_for_planner(&items, 12_000))
+}
+
+fn source_and_memory_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    let mut out: Vec<Arc<dyn CoreTool>> = Vec::new();
+    {
+        let c = c.clone();
+        out.push(FnTool::build(ingest_source_routes_descriptor(), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_server_ingest_source_routes(&c, input).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(correlate_code_traffic_descriptor(), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                let ts = agent_toolset_for(&c);
+                let tc = agent_tool_context_for(&c);
+                let res = run_correlate_code_traffic(&ts, input, Some(&tc))
+                    .map_err(|e| e.to_string())?;
+                if res.is_error {
+                    Err(res.flatten().to_string())
+                } else {
+                    Ok(res.flatten().to_string())
+                }
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        let def = recall_memory_tool_definition();
+        let spec = (
+            "recall_similar_memory".to_string(),
+            def.get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("Recall similar findings and lessons from past tasks.")
+                .to_string(),
+            def.get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+        );
+        out.push(FnTool::build(spec, move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_server_recall_memory(&c, input).await })
+        }));
+    }
+    out
+}
+
 fn worker_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     let mut out = Vec::new();
     {
@@ -1358,11 +1661,13 @@ pub fn role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     match role {
         "planner" => {
             tools.extend(planner_write_tools(c));
+            tools.extend(source_and_memory_tools(c));
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
         }
         "worker" => {
             tools.extend(worker_write_tools(c));
+            tools.extend(source_and_memory_tools(c));
             tools.push(Arc::new(BashTool { c: c.clone() }));
             tools.extend(crate::agent_builtin_tools::workspace_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
@@ -1381,6 +1686,7 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.push(Arc::new(BashTool { c: c.clone() }));
             tools.extend(crate::agent_builtin_tools::workspace_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
+            tools.extend(source_and_memory_tools(c));
         }
         "reporter" => {
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
@@ -1391,6 +1697,7 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
             tools.extend(orchestration_readonly_tools(c));
+            tools.extend(source_and_memory_tools(c));
         }
     }
     tools
