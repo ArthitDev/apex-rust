@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **Resolved all 25 open Dependabot alerts in the bundled npm helpers.** `skills/api-recon/scripts` moves to `puppeteer-core` `^26.1.0`, whose `@puppeteer/browsers` no longer pulls in `extract-zip` (no upstream fix), `basic-ftp` or `ip-address`, and brings patched `ws`/`zod`; the harvester now needs Node.js 22.12+ and passes `headless: true` instead of the removed `'new'` value. `sandbox/rea` keeps `rea-agents` pinned at `6.8.0` and adds npm `overrides` for patched `cross-spawn` (`7.1.2`), `ws` (`8.23.x`), `zod` (`4.6.x`), `isomorphic-git` (`1.45.x`), `glob` (`14.x`) and `minimatch` (`11.x`); the `apex-mcp-rea` image builds and `rea-task --version` still reports `6.8.0`. `npm audit` reports 0 vulnerabilities for both lockfiles.
+
 ## [0.9.1] - 2026-12-15
 
 ### Fixed

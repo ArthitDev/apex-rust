@@ -295,6 +295,8 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 
 Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
 
+Requires Node.js 22.12 or newer (`puppeteer-core` 26) and a local Chromium passed as `chromium` in the config.
+
 ```bash
 cd recon && npm ci --ignore-scripts
 node runtime_harvest.js config.json
