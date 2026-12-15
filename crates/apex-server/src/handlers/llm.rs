@@ -971,7 +971,17 @@ fn llm_targets(base_url: &str, proxy: &str) -> Result<Vec<LlmTarget>, String> {
 /// address: the Ollama default and any allowlisted endpoint, exactly the
 /// targets the synchronous guard admitted.
 fn llm_allowed_dial_hosts(base_url: &str, proxy: &str) -> std::collections::HashSet<String> {
-    let allow = llm_allow_set(&std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default());
+    let allow_raw = std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default();
+    llm_allowed_dial_hosts_with(base_url, proxy, &allow_raw)
+}
+
+/// Pure form of [`llm_allowed_dial_hosts`] using an explicit allowlist string.
+fn llm_allowed_dial_hosts_with(
+    base_url: &str,
+    proxy: &str,
+    allow_raw: &str,
+) -> std::collections::HashSet<String> {
+    let allow = llm_allow_set(allow_raw);
     let mut hosts = std::collections::HashSet::new();
     if let Ok(targets) = llm_targets(base_url, proxy) {
         for t in targets {
@@ -981,6 +991,30 @@ fn llm_allowed_dial_hosts(base_url: &str, proxy: &str) -> std::collections::Hash
         }
     }
     hosts
+}
+
+/// Verifies resolved dial-time addresses against the non-public IP policy.
+fn check_llm_dial_addrs(
+    host: &str,
+    addrs: &[std::net::SocketAddr],
+    allowed: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if addrs.is_empty() {
+        return Err(Box::new(LlmDnsError::new(format!(
+            "LLM endpoint host {host:?} resolved to no address"
+        ))));
+    }
+    if !allowed {
+        for sa in addrs {
+            if llm_ip_is_private(sa.ip()) {
+                return Err(Box::new(LlmDnsError::new(format!(
+                    "LLM endpoint refuses to dial non-public address {} (host {host})",
+                    sa.ip()
+                ))));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// reqwest resolver that re-checks every address a request actually dials, so a
@@ -1002,26 +1036,13 @@ impl reqwest::dns::Resolve for LlmSsrfResolver {
                 tokio::net::lookup_host((host.as_str(), 0))
                     .await
                     .map_err(|e| {
-                        Box::new(LlmDnsError::new(format!("LLM endpoint DNS lookup failed for {host:?}: {e}")))
-                            as Box<dyn std::error::Error + Send + Sync>
+                        Box::new(LlmDnsError::new(format!(
+                            "LLM endpoint DNS lookup failed for {host:?}: {e}"
+                        ))) as Box<dyn std::error::Error + Send + Sync>
                     })?
                     .collect()
             };
-            if addrs.is_empty() {
-                return Err(Box::new(LlmDnsError::new(format!(
-                    "LLM endpoint host {host:?} resolved to no address"
-                ))) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            if !allowed {
-                for sa in &addrs {
-                    if llm_ip_is_private(sa.ip()) {
-                        return Err(Box::new(LlmDnsError::new(format!(
-                            "LLM endpoint refuses to dial non-public address {} (host {host})",
-                            sa.ip()
-                        ))) as Box<dyn std::error::Error + Send + Sync>);
-                    }
-                }
-            }
+            check_llm_dial_addrs(&host, &addrs, allowed)?;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -1036,6 +1057,27 @@ fn llm_target_is_non_public(t: &LlmTarget) -> bool {
     }
 }
 
+/// Evaluates whether a single redirect hop is permitted under the SSRF policy.
+fn check_llm_redirect_target(
+    url: &str,
+    previous_hops: usize,
+    allowed: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    if previous_hops >= 5 {
+        return Err("too many LLM redirects".to_string());
+    }
+    match llm_target("redirect", url) {
+        Some(Ok(t)) if !llm_target_is_non_public(&t) => Ok(()),
+        Some(Ok(t)) if llm_target_is_allowed(&t, allowed) => Ok(()),
+        Some(Ok(t)) => Err(format!(
+            "LLM redirect targets non-public address {}",
+            t.host_port
+        )),
+        Some(Err(err)) => Err(err),
+        None => Err("LLM redirect has no host".to_string()),
+    }
+}
+
 /// A redirect may not leave a public address for a non-public literal or a
 /// local name. A name is re-checked again when the connection is dialled, so a
 /// redirect to a name that resolves internally is refused there.
@@ -1043,18 +1085,10 @@ fn llm_redirect_policy(
     allowed: std::collections::HashSet<String>,
 ) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("too many LLM redirects");
-        }
-        match llm_target("redirect", attempt.url().as_str()) {
-            Some(Ok(t)) if !llm_target_is_non_public(&t) => attempt.follow(),
-            Some(Ok(t)) if llm_target_is_allowed(&t, &allowed) => attempt.follow(),
-            Some(Ok(t)) => attempt.error(format!(
-                "LLM redirect targets non-public address {}",
-                t.host_port
-            )),
-            Some(Err(err)) => attempt.error(err),
-            None => attempt.error("LLM redirect has no host"),
+        match check_llm_redirect_target(attempt.url().as_str(), attempt.previous().len(), &allowed)
+        {
+            Ok(()) => attempt.follow(),
+            Err(err) => attempt.error(err),
         }
     })
 }
@@ -1119,8 +1153,41 @@ pub async fn validate_llm_endpoint_url_resolved(
     proxy: &str,
 ) -> Result<(), String> {
     let allow_raw = std::env::var("APEX_LLM_PRIVATE_ENDPOINTS").unwrap_or_default();
-    validate_llm_endpoint_url_with(base_url, proxy, &allow_raw)?;
-    let allow = llm_allow_set(&allow_raw);
+    validate_llm_endpoint_url_resolved_with(base_url, proxy, &allow_raw).await
+}
+
+/// Async URL+DNS validation with an explicit allowlist string.
+async fn validate_llm_endpoint_url_resolved_with(
+    base_url: &str,
+    proxy: &str,
+    allow_raw: &str,
+) -> Result<(), String> {
+    validate_llm_endpoint_url_resolved_with_lookup(
+        base_url,
+        proxy,
+        allow_raw,
+        |host, port| async move {
+            tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map(|iter| iter.collect::<Vec<std::net::SocketAddr>>())
+        },
+    )
+    .await
+}
+
+/// Parameterized async URL+DNS validation so DNS answers can be tested offline.
+async fn validate_llm_endpoint_url_resolved_with_lookup<F, Fut>(
+    base_url: &str,
+    proxy: &str,
+    allow_raw: &str,
+    mut lookup: F,
+) -> Result<(), String>
+where
+    F: FnMut(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    validate_llm_endpoint_url_with(base_url, proxy, allow_raw)?;
+    let allow = llm_allow_set(allow_raw);
     for t in llm_targets(base_url, proxy)? {
         if llm_target_is_ollama(&t) || llm_target_is_allowed(&t, &allow) {
             continue;
@@ -1128,7 +1195,7 @@ pub async fn validate_llm_endpoint_url_resolved(
         if t.host.parse::<std::net::IpAddr>().is_ok() {
             continue;
         }
-        let addrs = tokio::net::lookup_host((t.host.as_str(), t.port))
+        let addrs = lookup(t.host.clone(), t.port)
             .await
             .map_err(|e| format!("LLM {} host {} cannot be resolved: {e}", t.label, t.host))?;
         let mut seen = false;
@@ -2021,6 +2088,502 @@ mod tests {
             allowed_hosts: allowed,
         };
         assert!(lax.resolve(name("127.0.0.1")).await.is_ok());
+    }
+
+    fn error_chain_contains(err: &(dyn std::error::Error + 'static), needle: &str) -> bool {
+        let mut cur: Option<&dyn std::error::Error> = Some(err);
+        while let Some(e) = cur {
+            if e.to_string().contains(needle) {
+                return true;
+            }
+            cur = e.source();
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn llm_redirect_policy_blocks_non_public_targets_and_allows_public() {
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let empty_allow = std::collections::HashSet::new();
+        assert!(
+            check_llm_redirect_target("https://api.openai.com/v1/chat/completions", 0, &empty_allow)
+                .is_ok()
+        );
+        assert!(check_llm_redirect_target("https://8.8.8.8/v1", 1, &empty_allow).is_ok());
+
+        for non_public in [
+            "http://127.0.0.1:9999/v1",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.5:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://[::ffff:127.0.0.1]:8080/v1",
+            "http://[64:ff9b::127.0.0.1]:8080/v1",
+            "http://localhost:9999/v1",
+            "http://localhost.:9999/v1",
+            "http://metadata/computeMetadata/v1",
+            "http://internal-llm:8080/v1",
+        ] {
+            let err = check_llm_redirect_target(non_public, 0, &empty_allow)
+                .expect_err("non-public redirect target must be refused");
+            assert!(
+                err.contains("LLM redirect targets non-public address"),
+                "unexpected error for {non_public}: {err}"
+            );
+        }
+
+        let mut custom_allow = std::collections::HashSet::new();
+        custom_allow.insert("127.0.0.1:11434".to_string());
+        custom_allow.insert("internal-llm".to_string());
+        assert!(check_llm_redirect_target("http://127.0.0.1:11434/v1", 0, &custom_allow).is_ok());
+        assert!(check_llm_redirect_target("http://internal-llm:8080/v1", 0, &custom_allow).is_ok());
+        assert!(check_llm_redirect_target("http://127.0.0.1:9999/v1", 0, &custom_allow).is_err());
+
+        // Hop cap: 4 previous hops may follow, 5th hop is refused.
+        assert!(check_llm_redirect_target("https://api.openai.com/v1", 4, &empty_allow).is_ok());
+        assert_eq!(
+            check_llm_redirect_target("https://api.openai.com/v1", 5, &empty_allow).unwrap_err(),
+            "too many LLM redirects"
+        );
+
+        // End-to-end reqwest client test against offline local servers:
+        // redirects to non-public/local targets are aborted before being followed.
+        let sink_hits = Arc::new(AtomicUsize::new(0));
+        let sink_hits_c = Arc::clone(&sink_hits);
+        let sink_app = Router::new().route(
+            "/secret",
+            get(move || {
+                let sink_hits_c = Arc::clone(&sink_hits_c);
+                async move {
+                    sink_hits_c.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "secret")
+                }
+            }),
+        );
+        let sink_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sink_addr = sink_listener.local_addr().unwrap();
+        let sink_task = tokio::spawn(async move {
+            let _ = axum::serve(sink_listener, sink_app).await;
+        });
+
+        let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let to_sink_loc = format!("http://{sink_addr}/secret");
+        let to_allowed_loc = format!("http://{origin_addr}/final");
+        let to_loop_loc = format!("http://{origin_addr}/loop");
+        let origin_app = Router::new()
+            .route(
+                "/to-sink",
+                get(move || {
+                    let loc = to_sink_loc.clone();
+                    async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, loc)], "") }
+                }),
+            )
+            .route(
+                "/to-localhost",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(
+                            axum::http::header::LOCATION,
+                            "http://localhost:9/secret".to_string(),
+                        )],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/to-metadata",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(
+                            axum::http::header::LOCATION,
+                            "http://169.254.169.254/latest/meta-data".to_string(),
+                        )],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/to-allowed",
+                get(move || {
+                    let loc = to_allowed_loc.clone();
+                    async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, loc)], "") }
+                }),
+            )
+            .route(
+                "/loop",
+                get(move || {
+                    let loc = to_loop_loc.clone();
+                    async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, loc)], "") }
+                }),
+            )
+            .route("/final", get(|| async { (StatusCode::OK, "ok") }));
+        let origin_task = tokio::spawn(async move {
+            let _ = axum::serve(origin_listener, origin_app).await;
+        });
+
+        let mut dial_allowed = std::collections::HashSet::new();
+        dial_allowed.insert("127.0.0.1".to_string());
+        let mut redirect_allowed = std::collections::HashSet::new();
+        redirect_allowed.insert(origin_addr.to_string());
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .dns_resolver(Arc::new(LlmSsrfResolver {
+                allowed_hosts: dial_allowed,
+            }))
+            .redirect(llm_redirect_policy(redirect_allowed))
+            .build()
+            .unwrap();
+
+        for path in ["/to-sink", "/to-localhost", "/to-metadata"] {
+            let err = client
+                .get(format!("http://{origin_addr}{path}"))
+                .send()
+                .await
+                .expect_err("non-public redirect must be refused");
+            assert!(err.is_redirect(), "expected redirect error for {path}: {err}");
+            assert!(
+                error_chain_contains(&err, "LLM redirect targets non-public address"),
+                "unexpected redirect error chain for {path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            sink_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must not be dialed before policy refuses it"
+        );
+
+        let ok_resp = client
+            .get(format!("http://{origin_addr}/to-allowed"))
+            .send()
+            .await
+            .expect("allowlisted redirect must succeed");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(ok_resp.text().await.unwrap(), "ok");
+
+        let loop_err = client
+            .get(format!("http://{origin_addr}/loop"))
+            .send()
+            .await
+            .expect_err("redirect loop must stop at hop cap");
+        assert!(loop_err.is_redirect(), "expected redirect error: {loop_err}");
+        assert!(
+            error_chain_contains(&loop_err, "too many LLM redirects"),
+            "unexpected loop error chain: {loop_err:?}"
+        );
+
+        origin_task.abort();
+        sink_task.abort();
+    }
+
+    #[tokio::test]
+    async fn llm_dial_resolver_blocks_rebinding_and_allows_allowlisted_hosts() {
+        use axum::routing::get;
+        use axum::Router;
+        use reqwest::dns::Resolve;
+        use std::net::SocketAddr;
+        use std::str::FromStr;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn name(host: &str) -> reqwest::dns::Name {
+            reqwest::dns::Name::from_str(host)
+                .map_err(|_| ())
+                .expect("valid DNS name")
+        }
+
+        // Hostname resolving to loopback via OS hosts/NSS (offline) is refused by default
+        // and allowed when explicitly allowlisted.
+        let guarded = LlmSsrfResolver {
+            allowed_hosts: Default::default(),
+        };
+        let localhost_err = guarded
+            .resolve(name("localhost"))
+            .await
+            .err()
+            .expect("localhost must be refused at dial time when not allowlisted");
+        if tokio::net::lookup_host(("localhost", 0)).await.is_ok() {
+            assert!(
+                localhost_err
+                    .to_string()
+                    .contains("refuses to dial non-public address"),
+                "unexpected localhost error: {localhost_err}"
+            );
+            let mut allow_localhost = std::collections::HashSet::new();
+            allow_localhost.insert("localhost".to_string());
+            let lax_localhost = LlmSsrfResolver {
+                allowed_hosts: allow_localhost,
+            };
+            assert!(lax_localhost.resolve(name("localhost")).await.is_ok());
+        }
+
+        // Mixed / obfuscated dial-time answers (e.g., DNS rebinding returning a public IP
+        // alongside a private/mapped/NAT64/6to4 IP) must still be refused.
+        let pub_sa: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        let lo_sa: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let mapped_sa: SocketAddr = "[::ffff:127.0.0.1]:443".parse().unwrap();
+        let nat64_sa: SocketAddr = "[64:ff9b::169.254.169.254]:443".parse().unwrap();
+        let sixtofour_sa: SocketAddr = "[2002:7f00:1::]:443".parse().unwrap();
+
+        assert!(check_llm_dial_addrs("rebind.example.com", &[], false).is_err());
+        assert!(check_llm_dial_addrs("rebind.example.com", &[pub_sa, lo_sa], false).is_err());
+        assert!(check_llm_dial_addrs("rebind.example.com", &[mapped_sa], false).is_err());
+        assert!(check_llm_dial_addrs("rebind.example.com", &[nat64_sa], false).is_err());
+        assert!(check_llm_dial_addrs("rebind.example.com", &[sixtofour_sa], false).is_err());
+        assert!(check_llm_dial_addrs("api.openai.com", &[pub_sa], false).is_ok());
+        assert!(check_llm_dial_addrs("internal.local", &[lo_sa], true).is_ok());
+
+        // Verify allowlisted dial hosts extraction without reading global env.
+        assert!(llm_allowed_dial_hosts_with("http://127.0.0.1:11434/v1", "", "").contains("127.0.0.1"));
+        assert!(llm_allowed_dial_hosts_with("http://127.0.0.1:9999/v1", "", "").is_empty());
+        assert!(
+            llm_allowed_dial_hosts_with(
+                "https://api.openai.com/v1",
+                "socks5://127.0.0.1:1080",
+                "127.0.0.1:1080"
+            )
+            .contains("127.0.0.1")
+        );
+
+        // End-to-end reqwest dial-time enforcement against a loopback listener.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/ping",
+            get(move || {
+                let hits_c = Arc::clone(&hits_c);
+                async move {
+                    hits_c.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "pong")
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let blocked_hosts = llm_allowed_dial_hosts_with("https://api.openai.com/v1", "", "");
+        let blocked_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .dns_resolver(Arc::new(LlmSsrfResolver {
+                allowed_hosts: blocked_hosts.clone(),
+            }))
+            .redirect(llm_redirect_policy(blocked_hosts))
+            .build()
+            .unwrap();
+
+        let host_err = blocked_client
+            .get(format!("http://localhost:{}/ping", addr.port()))
+            .send()
+            .await
+            .expect_err("guarded client must refuse dialing localhost");
+        if tokio::net::lookup_host(("localhost", 0)).await.is_ok() {
+            assert!(
+                error_chain_contains(&host_err, "refuses to dial non-public address"),
+                "unexpected dial error: {host_err:?}"
+            );
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "blocked dial must never reach the TCP listener"
+        );
+
+        let allowed_hosts = llm_allowed_dial_hosts_with(
+            &format!("http://{addr}/v1"),
+            "",
+            &addr.to_string(),
+        );
+        let allowed_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .dns_resolver(Arc::new(LlmSsrfResolver {
+                allowed_hosts: allowed_hosts.clone(),
+            }))
+            .redirect(llm_redirect_policy(allowed_hosts))
+            .build()
+            .unwrap();
+        let ok_resp = allowed_client
+            .get(format!("http://{addr}/ping"))
+            .send()
+            .await
+            .expect("allowlisted private endpoint must dial successfully");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn llm_resolved_url_guard_refuses_private_dns_and_allows_allowlisted() {
+        use std::net::SocketAddr;
+
+        // Public-safe check via the public entry point (Ollama is always allowed).
+        assert!(
+            validate_llm_endpoint_url_resolved("http://127.0.0.1:11434/v1", "")
+                .await
+                .is_ok()
+        );
+
+        // Localhost and dotted local names on non-Ollama ports are refused without env races.
+        assert!(
+            validate_llm_endpoint_url_resolved_with("http://localhost:9999/v1", "", "")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with("http://localhost.:9999/v1", "", "")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with("http://localhost:11434/v1", "", "")
+                .await
+                .is_ok()
+        );
+
+        // Hostnames resolving to loopback, private, metadata, or mixed addresses are refused.
+        for resolved_ip in [
+            "127.0.0.1:443",
+            "[::1]:443",
+            "10.0.0.5:443",
+            "169.254.169.254:443",
+            "[::ffff:127.0.0.1]:443",
+            "[64:ff9b::127.0.0.1]:443",
+        ] {
+            let ip: SocketAddr = resolved_ip.parse().unwrap();
+            let err = validate_llm_endpoint_url_resolved_with_lookup(
+                "https://rebind.example.com/v1",
+                "",
+                "",
+                move |_host, _port| async move { Ok(vec!["8.8.8.8:443".parse().unwrap(), ip]) },
+            )
+            .await
+            .expect_err("hostname resolving to non-public IP must be refused");
+            assert!(
+                err.contains("resolves to non-public address"),
+                "unexpected error for {resolved_ip}: {err}"
+            );
+        }
+
+        // Proxy hostname resolving to loopback is also refused even when base_url is public.
+        let proxy_err = validate_llm_endpoint_url_resolved_with_lookup(
+            "https://api.example.com/v1",
+            "http://evil-proxy.example.com:8080",
+            "",
+            |host, port| async move {
+                if host == "api.example.com" {
+                    Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), port)])
+                } else {
+                    Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), port)])
+                }
+            },
+        )
+        .await
+        .expect_err("proxy resolving to loopback must be refused");
+        assert!(proxy_err.contains("LLM proxy host evil-proxy.example.com resolves to non-public address"));
+
+        // Unresolvable hostnames and empty DNS answers are refused.
+        let nx_err = validate_llm_endpoint_url_resolved_with_lookup(
+            "https://missing.example.invalid/v1",
+            "",
+            "",
+            |_host, _port| async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such host",
+                ))
+            },
+        )
+        .await
+        .expect_err("unresolvable hostname must be refused");
+        assert!(nx_err.contains("cannot be resolved"), "{nx_err}");
+
+        let empty_err = validate_llm_endpoint_url_resolved_with_lookup(
+            "https://empty.example.com/v1",
+            "",
+            "",
+            |_host, _port| async { Ok(Vec::new()) },
+        )
+        .await
+        .expect_err("empty DNS response must be refused");
+        assert!(empty_err.contains("resolved to no address"), "{empty_err}");
+
+        // Public DNS resolution succeeds.
+        assert!(
+            validate_llm_endpoint_url_resolved_with_lookup(
+                "https://api.example.com/v1",
+                "",
+                "",
+                |_host, port| async move {
+                    Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), port)])
+                },
+            )
+            .await
+            .is_ok()
+        );
+
+        // Allowlisted host:port and bare host are admitted (even when resolving privately),
+        // while non-matching ports remain refused.
+        assert!(
+            validate_llm_endpoint_url_resolved_with(
+                "http://localhost:8000/v1",
+                "",
+                "localhost:8000",
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with(
+                "http://localhost:9999/v1",
+                "",
+                "localhost:8000",
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with_lookup(
+                "https://internal.corp:8443/v1",
+                "",
+                "internal.corp:8443",
+                |_host, port| async move {
+                    Ok(vec![SocketAddr::new("10.0.0.8".parse().unwrap(), port)])
+                },
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with_lookup(
+                "https://internal.corp:9443/v1",
+                "",
+                "internal.corp:8443",
+                |_host, port| async move {
+                    Ok(vec![SocketAddr::new("10.0.0.8".parse().unwrap(), port)])
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            validate_llm_endpoint_url_resolved_with_lookup(
+                "https://internal.corp:9443/v1",
+                "",
+                "internal.corp",
+                |_host, port| async move {
+                    Ok(vec![SocketAddr::new("10.0.0.8".parse().unwrap(), port)])
+                },
+            )
+            .await
+            .is_ok()
+        );
     }
 
     #[tokio::test]
