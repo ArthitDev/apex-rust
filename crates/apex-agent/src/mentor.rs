@@ -11,6 +11,7 @@
 //! costs nothing extra.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::antipoll::strip_untrusted_fences;
 use crate::core::{hex_encode, sha256_bytes};
@@ -22,6 +23,25 @@ pub const MENTOR_MAX_INTERVENTIONS: usize = 2;
 /// Identical successful calls that earn a mentor note (the failure loop uses
 /// the same threshold for identical failures).
 pub const REPEAT_CALL_THRESHOLD: usize = 3;
+
+/// Fatal repeat-loop fault raised once the mentor's interventions are spent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApexRepeatLoopError {
+    pub tool: String,
+    pub count: usize,
+}
+
+impl fmt::Display for ApexRepeatLoopError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "repeat loop detected: {} kept returning the same result {} times for identical input",
+            self.tool, self.count
+        )
+    }
+}
+
+impl std::error::Error for ApexRepeatLoopError {}
 
 /// The stall the mentor is answering.
 #[derive(Debug, Clone, PartialEq, Eq)]
