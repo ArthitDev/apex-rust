@@ -6,20 +6,23 @@ mcps: rea
 
 # rea: binary and application reverse engineering
 
-The rea MCP server runs on the host machine, not inside this container. Its tools are named `mcp__rea__<tool>`. After this skill loads, their names appear as deferred tools: fetch each tool's schema with SearchExtraTools (for example `select:mcp__rea__open_binary`, or keywords like `rea strings`), then invoke it with ExecuteExtraTool. Use the tool that directly answers the question; do not enumerate the whole catalog.
+The rea MCP server runs outside this agent container — either in its own sandboxed container (default `APEX_SANDBOX=required`; see `docs/security/MCP-CONTAINERS.th.md`) or on the host when an administrator runs it there. Its tools are named `mcp__rea__<tool>`. After this skill loads, their names appear as deferred tools: fetch each tool's schema with SearchExtraTools (for example `select:mcp__rea__open_binary`, or keywords like `rea strings`), then invoke it with ExecuteExtraTool. Use the tool that directly answers the question; do not enumerate the whole catalog.
 
-## 1. File paths: container view vs host view
+## 1. File paths: where the MCP server runs
 
-rea opens files on the HOST filesystem, not inside the container. Only files under the bind-mounted data directory are visible to both sides; the exact host prefix is deployment-specific (check the compose file, or ask the operator via task chat when unknown).
+rea reads files through the MCP server, so paths must be visible to that server process.
+
+- **Sandboxed container mode (default `APEX_SANDBOX=required`):** the `rea` MCP container bind-mounts the same Task workspace at `/workspace` as your Bash tool. Pass the container path shown by `pwd` in your run directory (for example `/workspace/main`), followed by the relative path (`/workspace/<relative path>`). Do **not** rewrite it to a host path: the host prefix does not exist inside the MCP container.
+- **Host/remote MCP mode (administrator runs `rea` on the host, no sandbox container):** rea opens host paths. Take the absolute container path of your file (`pwd` plus the relative path) and replace the container data-directory prefix with the host prefix of the same bind mount; the prefix is deployment-specific (check the compose file or ask the operator).
+- If `open_binary` reports the path as missing, you likely passed the path form for the other mode: retry with the matching form (`/workspace/...` vs host path) or ask the operator.
 
 Rules:
-- Save or download every target file inside your run directory, with a relative path such as `rea/` (your working directory is the run directory, and it sits under the bind-mounted data directory, so both sides can see it). Do not save to an absolute path outside the run directory: the Write tool refuses it. Files elsewhere in the container are invisible to rea.
-- Always pass the host-side path in rea tool parameters: take the absolute container path of that directory (`pwd` in the run directory, plus `rea/`) and replace the container data directory prefix with the host prefix of the same mount. If open_binary reports the path as missing, you passed a container path: retry with the host-side equivalent of the same mount.
-- Verify the file exists on your side (ls) before opening it with rea.
+- Save or download every target file inside your run directory, with a relative path such as `rea/` (your working directory is the run directory, and it sits under the mounted task workspace, so both sides can see it). Do not save to an absolute path outside the run directory: the Write tool refuses it. Files elsewhere in the container are invisible to rea.
+- Verify the file exists on your side (`ls`) before opening it with rea.
 
 ## 2. Session lifecycle
 
-1. `open_binary` with `path` (host path). For native binaries (ELF, PE, Mach-O) set `provider_id: "ghidra"`; if the error lists candidate provider ids, retry with one of them. Packages and bundles (APK, IPA, HAP, zip, JAR, wasm, JavaScript) need no provider.
+1. `open_binary` with `path` (container path in sandboxed mode, host path in host mode). Packages and bundles (APK, IPA, HAP, zip, JAR, wasm, JavaScript) need no provider. Native binaries (ELF, PE, Mach-O) need a native provider: call without `provider_id` first and retry with a candidate id the error lists, or use `provider_id: "ghidra"` only when the deployment has Ghidra. The bundled `apex-mcp-rea` image installs JADX only (APK/JAR/Java static analysis) and has no Ghidra, so native binaries return `capability_unavailable` there — fall back to the `ghidra` tools when available, otherwise report the gap.
 2. Run analysis tools (`search_strings`, `list_strings`, `search_procedures`, `inspect_native_*`, `project_managed_application_graph`, family-specific graph tools, ...). Results are Evidence objects: they carry an evidence id, a normalized result, and a limitations section. Record anything task-relevant as facts in the knowledge graph and cite the evidence id in findings.
 3. `close_binary` when done. One open target per session; close before opening another. Never leave a binary open at the end of a run.
 

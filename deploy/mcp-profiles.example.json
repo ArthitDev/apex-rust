@@ -1,0 +1,11 @@
+{
+  "rea": {
+    "image": "apex-mcp-rea:local",
+    "command": "/usr/local/bin/rea-task",
+    "args": ["mcp"],
+    "env": {
+      "REA_JADX_HEAP_MIB": "2048"
+    },
+    "memory_mib": 4096
+  }
+}

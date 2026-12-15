@@ -10,7 +10,7 @@ Build Image บน Docker engine ที่ Runner ใช้งาน:
 docker build -f deploy/docker/Dockerfile.mcp-rea --target rea -t apex-mcp-rea:local .
 ```
 
-คำสั่งนี้ติดตั้ง REA 6.8.0 (Node, JDK 21, JADX MCP JAR ที่ตรวจ Checksum แล้ว) สำหรับวิเคราะห์ APK/JADX แบบ Static (ไม่รวม Android emulator หรือ Ghidra) จากนั้นสร้างไฟล์ `mcp-profiles.json` สำหรับผู้ดูแลระบบนอก Workspace ของ Task:
+คำสั่งนี้ติดตั้ง REA 6.8.0 (Node, JDK 21, JADX MCP JAR ที่ตรวจ Checksum แล้ว) สำหรับวิเคราะห์ APK/JADX แบบ Static (ไม่รวม Android emulator หรือ Ghidra) จากนั้นสร้างไฟล์ `mcp-profiles.json` สำหรับผู้ดูแลระบบนอก Workspace ของ Task (คัดลอกจาก [deploy/mcp-profiles.example.json](../../deploy/mcp-profiles.example.json) ได้):
 
 ```json
 {
@@ -26,7 +26,9 @@ docker build -f deploy/docker/Dockerfile.mcp-rea --target rea -t apex-mcp-rea:lo
 }
 ```
 
-ใน `docker-compose.yml` ให้ Mount ไฟล์นี้แบบ Read-only เข้า `apex-runner` ผ่าน `APEX_MCP_PROFILES_FILE=/etc/apex/mcp-profiles.json` แล้วสร้าง Runner ใหม่เพื่อโหลดโปรไฟล์ จากนั้นลงทะเบียน Server ชื่อ **rea** ในหน้าจัดการ MCP ของ UI (ค่า `command/args/env` ในฐานข้อมูลจะไม่ถูกใช้ในโหมด Sandbox เพราะ Runner profile มีอำนาจตัดสินสูงสุด)
+ใน `docker-compose.yml` มีตัวอย่างบรรทัด Mount ไฟล์นี้แบบ Read-only เข้า `apex-runner` และตัวแปร `APEX_MCP_PROFILES_FILE=/etc/apex/mcp-profiles.json` อยู่ในคอมเมนต์ของ service `apex-runner` — สร้างไฟล์ `mcp-profiles.json` แล้วเปิดใช้บรรทัดเหล่านั้น จากนั้นสร้าง Runner ใหม่เพื่อโหลดโปรไฟล์ และลงทะเบียน Server ชื่อ **rea** ในหน้าจัดการ MCP ของ UI (ค่า `command/args/env` ในฐานข้อมูลจะไม่ถูกใช้ในโหมด Sandbox เพราะ Runner profile มีอำนาจตัดสินสูงสุด)
+
+MCP container เห็น Task workspace เดียวกันที่ `/workspace` เช่นเดียวกับ Worker ดังนั้นเครื่องมือใน MCP server ต้องรับ container path (เช่น `/workspace/...`) ไม่ใช่ host path (ดู [skills/rea/SKILL.md](../../skills/rea/SKILL.md))
 
 ## โครงสร้าง Image อื่นๆ และขอบเขตความปลอดภัย
 
