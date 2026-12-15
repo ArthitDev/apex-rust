@@ -4,8 +4,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-15
+
 ### Added
 
+- **Repository guidance and REA MCP profile example.** `AGENTS.md` documents the workspace layout, build/test commands and conventions. `deploy/mcp-profiles.example.json` provides the optional containerized REA MCP profile, and `docker-compose.yml`, `docs/security/MCP-CONTAINERS.th.md` and `skills/rea/SKILL.md` explain the mount/`APEX_MCP_PROFILES_FILE` setup and the `/workspace` container path rules.
 - **Mentor stall recovery now covers the `ApexWorker` path too.** `crates/apex-agent/src/worker.rs` applies the same `ApexMentor` guidance/budget semantics as the agent session (poll > fail > repeat precedence, one note per turn after tool results, empty-reply handling, `REPEAT_CALL_THRESHOLD` = 3) and ends a spent run with the new `ApexRepeatLoopError`; `ApexWorker::loop_guards` (default `true`) opts out to the previous unguarded behaviour.
 - **MITRE CAPEC joins the embedded knowledge pack.** `crates/apex-knowledge/data/capec.json` adds 559 CAPEC entries (MITRE CAPEC Terms of Use, attribution in `knowledge/NOTICE` and `knowledge/licenses/`); `knowledge_lookup` accepts `source: "capec"`, and `scripts/knowledge/build.py --sources capec` rebuilds only that pack and its manifest entry.
 - **Opt-in real Docker MCP isolation test.** `crates/apex-sandbox/tests/docker_mcp_isolation.rs` (`APEX_TEST_DOCKER_MCP=1`) verifies that a per-task MCP container shares only `/workspace`, cannot see sibling tasks/`keys/`/Docker sockets, runs hardened, reuses its session, and resets only the MCP container after a transport crash. `scripts/verify.sh` runs it when the variable is set.
@@ -13,6 +16,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Web pre-commit hook restored.** `@biomejs/biome` is pinned to `2.5.1` to match `web/biome.json`, so `npm run generate:presets` and lint-staged succeed without `--no-verify`.
 - **REA/Ghidra native-binary boundary documented.** `skills/rea/SKILL.md`, `docs/integrations/ghidra.th.md` and `docs/security/MCP-CONTAINERS.th.md` record that `rea-agents@6.8.0` needs a local Ghidra 12.1.x install (`GHIDRA_INSTALL_DIR`) rather than APEX's HTTP sidecar, that the optional `apex-mcp-rea` image covers APK/JADX and built-in format inspection only, and that native binaries should use the asynchronous `ghidra_*` tools/sidecar.
 
 ## [0.8.1] - 2026-12-15
