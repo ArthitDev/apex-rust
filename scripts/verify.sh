@@ -14,7 +14,8 @@
 # The default is the fast set: cargo check, the core workspace crate tests,
 # apex-server unit and HTTP goal flow tests, web i18n/unit/typecheck and the
 # shell/python checks. It does not need Docker or PostgreSQL; the PostgreSQL
-# archive test runs only when APEX_TEST_DATABASE_URL is set.
+# archive test runs only when APEX_TEST_DATABASE_URL is set, and the Docker MCP
+# isolation test runs only when APEX_TEST_DOCKER_MCP=1 is set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -81,6 +82,9 @@ if want_rust; then
   if [ -z "${APEX_TEST_DATABASE_URL:-}" ]; then
     printf 'note: APEX_TEST_DATABASE_URL is unset; the PostgreSQL archive test will be skipped\n'
   fi
+  if [ "${APEX_TEST_DOCKER_MCP:-0}" != "1" ]; then
+    printf 'note: APEX_TEST_DOCKER_MCP is not 1; the Docker MCP isolation test will be skipped\n'
+  fi
 
   run_step "cargo check" cargo check --workspace --tests
   run_step "core crate tests" cargo test \
@@ -97,6 +101,10 @@ if want_rust; then
       cargo test -p apex-server --test pg_server task_archive_file_
   fi
   run_step "HTTP goal flow tests" cargo test -p apex-server --test http_goal_flow
+  if [ "${APEX_TEST_DOCKER_MCP:-0}" = "1" ]; then
+    run_step "Docker MCP isolation test" \
+      cargo test -p apex-sandbox --test docker_mcp_isolation -- --nocapture
+  fi
 
   if [ "$SECURITY" -eq 1 ]; then
     require_cmd cargo-audit

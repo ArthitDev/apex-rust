@@ -42,10 +42,13 @@ Image ของ Stdio MCP ที่สร้างเองจาก Target `run
 
 การเรียกใช้งานต่อ Task/ชื่อจะถูกเรียงคิว (Serialized) และใช้ Stdio session เดิมซ้ำ หาก Transport ล้มเหลว, Timeout หรือตอบกลับเกินขนาด ระบบจะรีเซ็ตเฉพาะคอนเทนเนอร์ MCP นั้น (โดยไม่กระทบ Bash หรือไฟล์ใน `/workspace`) และไม่ Replay คำขออัตโนมัติ
 
-การทดสอบ Isolation:
+การทดสอบ Isolation (Opt-in ต้องใช้ Docker บน Linux):
 
 ```sh
 docker build -f deploy/docker/Dockerfile.mcp-rea --target runtime -t apex-mcp-runtime:test .
+docker build -f deploy/docker/Dockerfile.worker -t apex-worker:local .
 docker build -f deploy/docker/Dockerfile.egress-proxy -t apex-egress-proxy:local .
-cargo test -p apex-sandbox --test sandbox_tests test_docker_demux_and_mcp_helpers -- --nocapture
+APEX_TEST_DOCKER_MCP=1 cargo test -p apex-sandbox --test docker_mcp_isolation -- --nocapture
 ```
+
+หากไม่ได้ตั้งค่า `APEX_TEST_DOCKER_MCP=1` หรือไม่สามารถเชื่อมต่อ Docker ได้ การทดสอบ `test_docker_mcp_isolation` จะข้ามตัวเองโดยอัตโนมัติ สามารถระบุ Image ที่มีอยู่แล้วผ่าน `APEX_MCP_TEST_IMAGE`, `APEX_WORKER_IMAGE` และ `APEX_EGRESS_PROXY_IMAGE` (รวมถึง `DOCKER_SOCK` / `DOCKER_HOST`) ส่วน Helper test ที่ไม่ต้องใช้ Docker ยังคงรันได้ตามปกติด้วย `cargo test -p apex-sandbox --test sandbox_tests test_docker_demux_and_mcp_helpers`.
