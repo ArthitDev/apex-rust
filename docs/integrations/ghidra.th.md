@@ -41,3 +41,11 @@ Sidecar เข้าถึงได้เฉพาะภายในเครื
 - **Container hardening:** รันด้วย `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, `cpus: 2.0` และมีเฉพาะ Volume `ghidra-data` สำหรับโปรเจกต์
 - **Client guards:** บังคับใช้เฉพาะ `http`/`https`, ปิด Proxy แวดล้อม, ปฏิเสธ Cross-host redirects, จำกัดอัปโหลด 512 MiB และตอบกลับ 8 MiB, ตรวจ Path traversal บน `job_id`/`addr` และไม่เรียก Shell
 - **การทดสอบ:** `cargo test -p apex-ghidra --test ghidra_tests` และ `cargo test -p apex-agent ghidra`
+
+## ความสัมพันธ์กับ REA MCP (`apex-mcp-rea`)
+
+Sidecar นี้ (`biniamfd/ghidra-headless-rest` ผ่าน `APEX_GHIDRA_URL`) ให้บริการเฉพาะเครื่องมือในตัว `ghidra_*` ทั้ง 7 ตัวด้านบนเท่านั้น **ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ MCP `rea`** (`rea-agents@6.8.0`):
+
+- `rea-agents@6.8.0` ไม่มีตัวเชื่อมต่อ Ghidra ผ่าน HTTP/REST หรือ Remote MCP จึงไม่สามารถใช้ `APEX_GHIDRA_URL` ได้ และรองรับเฉพาะการเรียก Official Ghidra `12.1.x` (verified `12.1.4`) ในเครื่องผ่าน `GHIDRA_INSTALL_DIR` + `JAVA_HOME`
+- ภาพคอนเทนเนอร์เสริม `apex-mcp-rea` ([MCP-CONTAINERS.th.md](../security/MCP-CONTAINERS.th.md)) ติดตั้งเฉพาะ JADX (ไม่รวม Ghidra) เพื่อรักษาขนาด Image และเลี่ยงข้อจำกัดการรัน Synchronous `analyzeHeadless` ภายใต้ Sandbox (Timeout ค่าเริ่มต้น 120 วินาที, `/tmp` 128 MiB tmpfs, และหน่วยความจำ 4096 MiB แบบไม่เปิด Swap)
+- ดังนั้นในโหมด `APEX_SANDBOX=required` ให้ใช้ `ghidra_*` (ร่วมกับ `docker-compose.ghidra.yml`) สำหรับวิเคราะห์/Decompile ไบนารี Native และใช้ `rea` สำหรับ APK/JADX, JavaScript/Electron, .NET และ Static metadata หากต้องการใช้ `open_binary` ของ REA กับ Ghidra โดยตรง ให้รัน `rea` นอก Sandbox container (เช่น HTTP/SSE MCP หรือ stdio เมื่อ `APEX_SANDBOX=off`) พร้อม `GHIDRA_INSTALL_DIR`, `JAVA_HOME` (JDK 21+ 64-bit), `timeout_seconds` > 330 และตรวจด้วย `rea doctor`

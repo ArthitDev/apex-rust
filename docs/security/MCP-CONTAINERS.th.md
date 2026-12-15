@@ -30,6 +30,21 @@ docker build -f deploy/docker/Dockerfile.mcp-rea --target rea -t apex-mcp-rea:lo
 
 MCP container เห็น Task workspace เดียวกันที่ `/workspace` เช่นเดียวกับ Worker ดังนั้นเครื่องมือใน MCP server ต้องรับ container path (เช่น `/workspace/...`) ไม่ใช่ host path (ดู [skills/rea/SKILL.md](../../skills/rea/SKILL.md))
 
+### ขอบเขต Native Binary (Ghidra) และแนวทางที่แนะนำ
+
+ภาพ `apex-mcp-rea` ไม่ได้ติดตั้ง Ghidra ไว้ภายใน และเครื่องมือ `open_binary` ของ `rea` จะคืน `capability_unavailable` เมื่อเปิดไฟล์ Native binary (ELF, PE, Mach-O) ในโหมด Sandbox ทั้งนี้เป็นข้อจำกัดเชิงสถาปัตยกรรมที่ตั้งใจไว้จากผลตรวจสอบ `rea-agents@6.8.0`:
+
+- **ไม่รองรับ Ghidra HTTP Sidecar:** `GhidraProvider` ของ `rea-agents@6.8.0` รองรับเฉพาะการติดตั้ง Official Ghidra `12.1.x` (verified `12.1.4`) แบบ Local ผ่าน `GHIDRA_INSTALL_DIR` + JDK 21 (`JAVA_HOME`) เพื่อรัน `analyzeHeadless` แบบ Synchronous ผ่าน Unix domain socket (`ReaGhidraBridge.java`) ไม่สามารถเชื่อมต่อไปยัง `biniamfd/ghidra-headless-rest` (`APEX_GHIDRA_URL`) ของ APEX ได้
+- **ข้อจำกัดของ Sandbox Container:** ใน `crates/apex-sandbox/src/docker_mcp.rs` และ `crates/apex-server/src/mcp_sandbox.rs` มีข้อจำกัดที่ไม่เหมาะกับการรัน Ghidra headless แบบ Synchronous ในคอนเทนเนอร์เดียวกัน:
+  - `timeout_seconds` ค่าเริ่มต้นของ Task MCP คือ `120` วินาที (เทียบกับ `REA_GHIDRA_STARTUP_TIMEOUT_MS` ค่าเริ่มต้น `330000` ms ของ REA) หากการวิเคราะห์เกินเวลาที่ตั้งไว้ `apex-mcp-bridge` จะรีเซ็ตและทำลายคอนเทนเนอร์ `rea` ทั้งหมด
+  - `Dockerfile.mcp-rea` ตั้ง `TMPDIR=/workspace/.rea-tmp` ซึ่ง `GhidraSessionRoot` ของ REA ปฏิเสธโฟลเดอร์ที่ขึ้นต้นด้วย `.` (เพื่อเลี่ยงข้อจำกัดชื่อโปรเจกต์ของ Ghidra) แล้วถอยกลับไปใช้ `/tmp` ที่ถูกจำกัดเป็น `128m` tmpfs สำหรับเก็บ Target snapshot และโปรเจกต์ชั่วคราว
+  - โปรไฟล์ `4096 MiB` (ปิด Swap) ต้องแชร์หน่วยความจำระหว่าง Node, JADX (`REA_JADX_HEAP_MIB=2048`) และ Ghidra (`GHIDRA_HEADLESS_MAXMEM=2G` ค่าเริ่มต้น + native `decompile` workers) อีกทั้งไฟล์ Official Ghidra `12.1.4` เพิ่มขนาด Image กว่า 1.2 GiB
+
+**แนวทางที่แนะนำ:**
+
+1. **โหมด Sandbox (`APEX_SANDBOX=required` — แนะนำ):** ใช้ `apex-mcp-rea` สำหรับ APK/JADX, JavaScript/Electron, .NET และ Static metadata (เช่น `inspect_artifact`) ส่วนการ Decompile/วิเคราะห์ Native binaries ให้เปิดใช้ Ghidra sidecar ของ APEX (`docker-compose.ghidra.yml`, `APEX_GHIDRA_URL`) ร่วมกับเครื่องมือในตัว `ghidra_*` ที่รันแบบ Asynchronous (ดู [docs/integrations/ghidra.th.md](../integrations/ghidra.th.md))
+2. **กรณีจำเป็นต้องใช้ `open_binary` ของ REA กับ Ghidra:** ให้รัน `rea` นอก Sandbox container (เช่น ใช้ Remote HTTP/SSE MCP ในโหมด `APEX_SANDBOX=required` หรือใช้โหมด `APEX_SANDBOX=off` สำหรับ stdio MCP) โดยติดตั้ง Ghidra `12.1.x` (`12.1.4`) และ JDK 21+ 64-bit, ตั้งค่า `GHIDRA_INSTALL_DIR` และ `JAVA_HOME`, มี `ps` จาก `procps` ใน `PATH`, ใช้ `TMPDIR` ที่ไม่มีชื่อโฟลเดอร์ขึ้นต้นด้วย `.`, ตั้ง `timeout_seconds` ของ MCP server ให้สูงกว่า `330` วินาที, ตรวจความพร้อมด้วย `rea doctor` และส่ง Host path ตามคู่มือใน [skills/rea/SKILL.md](../../skills/rea/SKILL.md)
+
 ## โครงสร้าง Image อื่นๆ และขอบเขตความปลอดภัย
 
 Image ของ Stdio MCP ที่สร้างเองจาก Target `runtime` ใน `deploy/docker/Dockerfile.mcp-rea` ต้องมี `/usr/local/bin/apex-mcp-bridge` และ `/usr/local/bin/apex-exec-wrap`, รองรับ UID/GID `10001`, Rootfs แบบ Read-only และไม่ประกาศ `VOLUME` เพิ่มเติม:
