@@ -44,6 +44,10 @@ pub struct AgentsQuery {
     pub q: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub page: Option<i64>,
+    #[serde(default)]
+    pub size: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -2197,20 +2201,27 @@ pub async fn toggle_skill_visibility(
     apply_visibility_toggle(&srv, &body, Some("skill")).await
 }
 
+pub fn format_commands_response(
+    commands: Vec<apex_db::commands::CommandRecord>,
+    total: i64,
+) -> Value {
+    json!({
+        "commands": commands,
+        "total": total,
+    })
+}
+
 pub async fn list_commands(
     State(srv): State<Arc<Server>>,
     Query(q): Query<AgentsQuery>,
 ) -> ApiResult<Json<Value>> {
-    let list = srv
+    let page = q.page.unwrap_or(0).max(0);
+    let size = q.size.unwrap_or(50).clamp(1, 200);
+    let (commands, total) = srv
         .db()
-        .list_commands(
-            q.task,
-            q.q.as_deref().unwrap_or(""),
-            q.limit.unwrap_or(100),
-            0,
-        )
+        .list_commands(q.task, q.q.as_deref().unwrap_or(""), page, size)
         .await?;
-    ok_json(list)
+    ok_json(format_commands_response(commands, total))
 }
 
 pub async fn tool_stats(
@@ -2757,5 +2768,33 @@ mod tests {
             format_agent_detail(&main_agent, "Main prompt", &[], &[], &[], &[], &[]);
         assert_eq!(main_detail["task_timeout_wrapup_supported"], json!(false));
         assert_eq!(main_detail["visibility"], json!({ "mcp": [], "skill": [] }));
+    }
+}
+
+#[cfg(test)]
+mod command_response_tests {
+    use super::*;
+    use chrono::Utc;
+
+    #[test]
+    fn commands_response_is_wrapped_with_pagination_total() {
+        let row = apex_db::commands::CommandRecord {
+            id: 7,
+            exploration_id: 4,
+            worker: "worker".into(),
+            tool: "Bash".into(),
+            command: r#"{"command":"echo ok"}"#.into(),
+            output: "ok".into(),
+            is_error: false,
+            created_at: Utc::now(),
+        };
+        let payload = format_commands_response(vec![row], 228);
+        assert_eq!(payload["total"], json!(228));
+        assert_eq!(payload["commands"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["commands"][0]["tool"], json!("Bash"));
+        assert_eq!(
+            format_commands_response(Vec::new(), 0),
+            json!({ "commands": [], "total": 0 })
+        );
     }
 }

@@ -23,7 +23,15 @@ import { commandsPageReducer, initialCommandsPageState } from "./_state/commands
 
 // toolInput renders a tool's raw input for display. Bash's {"command":"..."} is
 // unwrapped to the bare command; other tools show their pretty-printed JSON args.
-function toolInput(raw: string): string {
+function toolInput(raw: unknown): string {
+  if (typeof raw !== "string") {
+    if (raw == null) return "";
+    try {
+      return JSON.stringify(raw, null, 2);
+    } catch {
+      return String(raw);
+    }
+  }
   try {
     const obj = JSON.parse(raw);
     if (obj && typeof obj.command === "string") return obj.command;
@@ -35,8 +43,9 @@ function toolInput(raw: string): string {
 }
 
 // truncate clips a string to maxLen characters.
-function truncate(s: string, maxLen: number): string {
-  const first = s.split("\n")[0]; // single-line preview
+function truncate(s: unknown, maxLen: number): string {
+  const text = typeof s === "string" ? s : s == null ? "" : String(s);
+  const first = text.split("\n")[0] ?? ""; // single-line preview
   if (first.length <= maxLen) return first;
   return first.slice(0, maxLen) + "…";
 }

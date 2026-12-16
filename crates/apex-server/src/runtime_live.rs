@@ -1818,7 +1818,9 @@ impl GovernanceRuntimeHook {
         risk_level: &str,
         summary: String,
         payload: serde_json::Value,
-    ) {
+    ) -> bool {
+        let summary = apex_guard::redact_str(&summary);
+        let payload = apex_guard::redact_json(&payload);
         self.audit_chain.append(apex_guard::NewAuditEvent {
             trace_id: self.trace_id.clone(),
             span_id: String::new(),
@@ -1831,7 +1833,7 @@ impl GovernanceRuntimeHook {
             summary: summary.clone(),
             payload_json: payload.clone(),
         });
-        let _ = self
+        let persisted = self
             .db
             .append_security_audit_event(apex_db::security_governance::NewSecurityAuditRow {
                 trace_id: self.trace_id.clone(),
@@ -1846,6 +1848,10 @@ impl GovernanceRuntimeHook {
                 payload_json: payload,
             })
             .await;
+        if persisted.is_err() {
+            tracing::error!(event_type, task_id = ?self.task_id, "security audit persistence failed");
+        }
+        persisted.is_ok()
     }
 
     fn conversation_id(&self) -> i64 {
@@ -1885,7 +1891,7 @@ impl GovernanceRuntimeHook {
         };
         match dec.action.as_str() {
             "allow" => {
-                self.record_audit(
+                if !self.record_audit(
                     name,
                     "guard.persistence.allowed",
                     "allow",
@@ -1896,7 +1902,9 @@ impl GovernanceRuntimeHook {
                     ),
                     serde_json::json!({ "tool": name, "rule": dec.rule_name }),
                 )
-                .await;
+                .await {
+                    return Some("persistent change blocked: audit storage unavailable".into());
+                }
                 None
             }
             "deny" => Some(format!(
@@ -1904,7 +1912,7 @@ impl GovernanceRuntimeHook {
                 dec.rule_name, dec.message
             )),
             "ask" => {
-                self.record_audit(
+                if !self.record_audit(
                     name,
                     "guard.persistence.approval_requested",
                     "ask",
@@ -1915,10 +1923,12 @@ impl GovernanceRuntimeHook {
                     ),
                     serde_json::json!({ "tool": name, "rule": dec.rule_name }),
                 )
-                .await;
+                .await {
+                    return Some("persistent change blocked: audit storage unavailable".into());
+                }
                 let ctx = self.intercept_context();
                 if ic.handle_ask(&ctx, self.conversation_id(), &dec, name, input).await {
-                    self.record_audit(
+                    if !self.record_audit(
                         name,
                         "guard.persistence.approved",
                         "allow",
@@ -1926,7 +1936,9 @@ impl GovernanceRuntimeHook {
                         format!("persistent platform tool '{name}' approved by operator"),
                         serde_json::json!({ "tool": name, "rule": dec.rule_name }),
                     )
-                    .await;
+                    .await {
+                        return Some("persistent change blocked: audit storage unavailable".into());
+                    }
                     None
                 } else {
                     Some(format!(
@@ -2734,6 +2746,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persistence_rule_writes_verifiable_audit_before_allowing() {
+        let fixture = apex_db::require_pg!();
+        let interceptor = Arc::new(apex_intercept::Interceptor::new(Arc::new(
+            apex_guard::NullInterceptDb,
+        )));
+        interceptor.set_rules_for_test(vec![apex_intercept::InterceptRule {
+            id: 1,
+            name: "fixture".into(),
+            enabled: true,
+            match_target: "tool_name".into(),
+            match_type: "regex".into(),
+            pattern: "^create_skill$".into(),
+            action: "allow".into(),
+            ..Default::default()
+        }]);
+        let hook = GovernanceRuntimeHook {
+            emergency_stop: Arc::new(apex_guard::EmergencyStopSwitch::new()),
+            audit_chain: Arc::new(apex_guard::AuditChain::new()),
+            taint_tracker: Arc::new(apex_guard::TaintTracker::new()),
+            db: Arc::new(fixture.db.clone()),
+            task_id: None,
+            trace_id: "conv42".into(),
+            actor: "auto".into(),
+            interceptor: Some(interceptor),
+        };
+        assert_eq!(hook.check_persistence_approval("create_skill", b"{}").await, None);
+        let rows = fixture.db.list_all_security_audit_events_asc().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_type, "guard.persistence.allowed");
+        assert_eq!(rows[0].event_hash,
+            apex_db::security_governance::compute_db_audit_hash(&rows[0]));
+    }
+
+    #[tokio::test]
     async fn governance_runtime_hook_gates_persistent_platform_tools() {
         use apex_intercept::InterceptRule;
         use apex_support::harness::HookRunner;
@@ -2807,13 +2853,13 @@ mod tests {
         let (block, reason, _) = hook
             .pre_tool_use(&ctx, "create_mcp", br#"{}"#)
             .await;
-        assert!(!block, "{reason}");
+        assert!(block && reason.contains("audit storage unavailable"), "{reason}");
 
         let (block, reason, _) = hook
             .pre_tool_use(&ctx, "create_skill", br#"{}"#)
             .await;
         assert!(block);
-        assert!(reason.contains("manual approval not granted"), "{reason}");
+        assert!(reason.contains("audit storage unavailable"), "{reason}");
 
         // No matching rule means fail-closed, not silent allow.
         let empty = Arc::new(apex_intercept::Interceptor::new(Arc::new(
@@ -2825,6 +2871,7 @@ mod tests {
             taint_tracker: Arc::new(apex_guard::TaintTracker::new()),
             db: Arc::new(apex_db::DB {
                 pool: sqlx::postgres::PgPoolOptions::new()
+                    .acquire_timeout(std::time::Duration::from_millis(100))
                     .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_empty_rules")
                     .expect("lazy pool"),
             }),
@@ -2838,6 +2885,29 @@ mod tests {
             .await;
         assert!(block);
         assert!(reason.contains("no enabled intercept rule matches"), "{reason}");
+
+        // An unavailable approval path must not silently execute a persistent
+        // platform change.
+        let unavailable_hook = GovernanceRuntimeHook {
+            emergency_stop: Arc::new(apex_guard::EmergencyStopSwitch::new()),
+            audit_chain: Arc::new(apex_guard::AuditChain::new()),
+            taint_tracker: Arc::new(apex_guard::TaintTracker::new()),
+            db: Arc::new(apex_db::DB {
+                pool: sqlx::postgres::PgPoolOptions::new()
+                    .acquire_timeout(std::time::Duration::from_millis(100))
+                    .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_missing_interceptor")
+                    .expect("lazy pool"),
+            }),
+            task_id: None,
+            trace_id: "conv-auto-3".into(),
+            actor: "auto".into(),
+            interceptor: None,
+        };
+        let (block, reason, _) = unavailable_hook
+            .pre_tool_use(&ctx, "create_custom_tool", br#"{}"#)
+            .await;
+        assert!(block);
+        assert!(reason.contains("approval interceptor is unavailable"), "{reason}");
 
         let events = audit_chain.events();
         assert!(events

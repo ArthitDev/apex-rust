@@ -16,6 +16,22 @@ const frame = (key, activity, over = {}) => ({
   ...over,
 });
 
+test("an unconfirmed reply keeps the draft and request ID until confirmation or editing", () => {
+  const failed = reduce([
+    { type: "workerMessageChanged", message: "Review the draft" },
+    { type: "workerMessageSendStarted", requestId: "reply-1" },
+    { type: "request/finished", key: "workerSend" },
+  ]);
+  assert.deepEqual(failed.workerChat, { message: "Review the draft", requestId: "reply-1" });
+  const retry = reduce([
+    { type: "workerMessageSendStarted", requestId: failed.workerChat.requestId },
+    { type: "workerMessageSent" },
+    { type: "request/finished", key: "workerSend" },
+  ], failed);
+  assert.deepEqual(retry.workerChat, { message: "", requestId: "" });
+  assert.equal(reduce([{ type: "workerMessageChanged", message: "Updated" }], failed).workerChat.requestId, "");
+});
+
 test("latest page merges by seq with live frames received meanwhile", () => {
   const s = reduce([
     { type: "sessionLoadStarted", key: "plan" },

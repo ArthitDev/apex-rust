@@ -276,6 +276,20 @@ pub struct ExplorationStore<'a> {
     pub exp_id: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorActivityInsert {
+    StateChanged,
+    Inserted(i64),
+    Duplicate(i64),
+    Conflict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorActivityMode {
+    Running,
+    Paused,
+}
+
 impl DB {
     pub async fn token_daily_all(&self, mut days: i32) -> Result<Vec<DailyTokenBucket>> {
         if days <= 0 {
@@ -1621,6 +1635,87 @@ impl<'a> ExplorationStore<'a> {
 
     pub async fn append_activity(&self, a: &Activity) -> Result<i64> {
         self.append_activity_conn(&self.db.pool, a).await
+    }
+
+    /// Appends one task-scoped operator message, keyed by request_id. The
+    /// transaction lock serializes concurrent retries for the same task/key.
+    pub async fn append_operator_activity_once(
+        &self,
+        task_id: i64,
+        request_id: &str,
+        intent_id: i64,
+        mode: OperatorActivityMode,
+        a: &Activity,
+    ) -> Result<OperatorActivityInsert> {
+        let mut tx = self.db.pool.begin().await?;
+        let lock_key = format!("apex-operator-activity:{}:{request_id}", self.exp_id);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(lock_key)
+            .execute(&mut *tx)
+            .await?;
+
+        // Validate the current task and intent state before treating a retry
+        // as a duplicate. In particular, a paused reply must not be accepted
+        // after the task or intent has resumed or otherwise changed state.
+        let eligible = sqlx::query_scalar::<_, i64>(
+            "SELECT n.id FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id
+             WHERE t.id=$1 AND t.exploration_id=$2 AND n.id=$3 AND n.kind='intent'
+               AND t.status NOT IN ('done','failed','timeout')
+               AND (($4 AND (n.state='paused' OR (t.paused AND n.state='running')))
+                    OR (NOT $4 AND NOT t.paused AND n.state='running'))
+             FOR SHARE OF t,n",
+        )
+        .bind(task_id)
+        .bind(self.exp_id)
+        .bind(intent_id)
+        .bind(mode == OperatorActivityMode::Paused)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if eligible.is_none() || a.node_id != Some(intent_id) {
+            return Ok(OperatorActivityInsert::StateChanged);
+        }
+
+        let existing = sqlx::query(
+            "SELECT id, node_id, summary, metadata->>'intent_id', metadata->>'reply_mode'
+             FROM activity
+             WHERE exploration_id=$1 AND worker='operator' AND kind='user'
+               AND metadata->>'request_id'=$2
+             ORDER BY id LIMIT 1",
+        )
+        .bind(self.exp_id)
+        .bind(request_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(row) = existing {
+            let id: i64 = row.try_get(0)?;
+            let node_id: Option<i64> = row.try_get(1)?;
+            let summary: Option<String> = row.try_get(2)?;
+            let existing_intent_id: Option<String> = row.try_get(3)?;
+            let existing_mode: Option<String> = row.try_get(4)?;
+            let expected_mode = match mode {
+                OperatorActivityMode::Running => "running",
+                OperatorActivityMode::Paused => "paused",
+            };
+            if existing_mode.as_deref() != Some(expected_mode) {
+                tx.commit().await?;
+                return Ok(OperatorActivityInsert::StateChanged);
+            }
+            let expected_node_id = a.node_id;
+            let same = node_id == expected_node_id
+                && summary.as_deref().unwrap_or_default() == a.summary
+                && existing_intent_id.as_deref() == Some(intent_id.to_string().as_str());
+            if !same {
+                tx.commit().await?;
+                return Ok(OperatorActivityInsert::Conflict);
+            }
+            tx.commit().await?;
+            return Ok(OperatorActivityInsert::Duplicate(id));
+        }
+
+        let id = self.append_activity_tx(&mut tx, a).await?;
+        tx.commit().await?;
+        Ok(OperatorActivityInsert::Inserted(id))
     }
 
     pub(crate) async fn append_activity_tx(

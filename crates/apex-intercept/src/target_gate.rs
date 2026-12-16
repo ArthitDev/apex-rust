@@ -422,7 +422,16 @@ impl Interceptor {
                 }
                 let pins = pins_cache.as_ref().unwrap();
                 let key = target_key(&checked[n].target.host, checked[n].target.port);
-                let approved = pins.iter().any(|p| p.host == checked[n].target.host)
+                // A pin authorizes only its exact host and port (or an explicit
+                // all-ports pin). Do not treat a pin for a different service on
+                // the same host as target approval, even for this early lookup
+                // path; `decide_target` applies the same port boundary below.
+                let approved = !pins_for(
+                    pins,
+                    &checked[n].target.host,
+                    checked[n].target.port,
+                )
+                .is_empty()
                     || ex.stored.contains(&key)
                     || scope_grant_cover(&grants, &checked[n]);
                 if approved {
@@ -1248,4 +1257,37 @@ fn canonical_grant_digest(grants: &[ScopeEgress]) -> String {
         .collect();
     lines.sort();
     digest_input(lines.join("\n").as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(host: &str, port: i32) -> TargetPin {
+        TargetPin {
+            host: host.to_string(),
+            port,
+            status: TARGET_PIN_ACTIVE.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn target_approval_for_one_port_does_not_cover_another_port() {
+        let pins = vec![pin("app.example.com", 443)];
+
+        assert!(pins_for(&pins, "app.example.com", 443).len() == 1);
+        assert!(
+            pins_for(&pins, "app.example.com", 8443).is_empty(),
+            "a pin for HTTPS must not approve a request to another service port"
+        );
+    }
+
+    #[test]
+    fn explicit_all_ports_pin_covers_requested_ports() {
+        let pins = vec![pin("app.example.com", 0)];
+
+        assert_eq!(pins_for(&pins, "app.example.com", 443).len(), 1);
+        assert_eq!(pins_for(&pins, "app.example.com", 8443).len(), 1);
+    }
 }

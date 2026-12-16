@@ -35,6 +35,27 @@ async fn server(t: &TestDb) -> Arc<Server> {
     .unwrap()
 }
 
+#[tokio::test]
+async fn persisted_audit_round_trip_across_handlers() {
+    use apex_server::handlers::{exploration, security};
+    let t = apex_db::require_pg!();
+    let srv = server(&t).await;
+    let Json(empty) = security::verify_security_audit_chain(State(srv.clone())).await.unwrap();
+    assert_eq!(empty["status"], "empty");
+    for action in ["ask", "deny"] {
+        security::record_governance_audit(
+            &srv, "fixture", "approval.test", "fixture", action, "high",
+            "synthetic decision", None, json!({"password":"fixture-private-value"}),
+        ).await;
+    }
+    let Json(rows) = exploration::get_audit(State(srv.clone())).await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(!rows.to_string().contains("fixture-private-value"));
+    let Json(report) = security::verify_security_audit_chain(State(srv)).await.unwrap();
+    assert_eq!(report["status"], "valid", "{report}");
+    assert_eq!(report["checked"], 2);
+}
+
 fn claims() -> Extension<SessionClaims> {
     Extension(SessionClaims {
         pwd: 0,

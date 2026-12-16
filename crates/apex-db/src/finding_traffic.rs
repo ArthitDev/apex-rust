@@ -451,6 +451,52 @@ pub struct RecordFindingInput {
     pub asset_ids: Vec<i64>,
 }
 
+fn validate_finding_asset_ids(asset_ids: &[i64]) -> Result<()> {
+    if asset_ids.iter().any(|id| *id <= 0) {
+        return Err(DbError::InvalidArgument(
+            "asset_ids must contain only positive asset ids".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_finding_assets_tx(
+    conn: &mut PgConnection,
+    task_id: i64,
+    exploration_id: i64,
+    asset_ids: &[i64],
+) -> Result<()> {
+    validate_finding_asset_ids(asset_ids)?;
+    if asset_ids.is_empty() {
+        return Ok(());
+    }
+
+    let requested = sorted_unique_i64(asset_ids);
+    // Keep membership stable until the anchors commit. Lock in ID order.
+    let eligible: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (
+         SELECT asset.id FROM assets asset WHERE asset.id=ANY($1) AND (
+            ($2::bigint > 0 AND $2 = ANY(asset.task_ids)) OR
+            ($2 = 0 AND EXISTS (
+                SELECT 1 FROM tasks task
+                WHERE task.exploration_id=$3 AND task.id=ANY(asset.task_ids)
+            )))
+         ORDER BY asset.id FOR SHARE OF asset) AS eligible_assets",
+    )
+    .bind(&requested)
+    .bind(task_id)
+    .bind(exploration_id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    if eligible != requested.len() as i64 {
+        return Err(DbError::InvalidArgument(
+            "asset_ids must reference existing assets within the finding's scope".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RecordedFinding {
     pub finding_id: i64,
@@ -464,6 +510,16 @@ pub async fn record_finding_tx(
     prepared: &[PreparedTrafficEvidence],
 ) -> Result<RecordedFinding> {
     lock_task_evidence_tx(conn, input.task_id).await?;
+    // Validate the complete asset set before creating the finding node or any
+    // anchors. The caller owns the transaction, so a rejected set leaves it
+    // safe to continue or roll back without partial finding writes.
+    validate_finding_assets_tx(
+        conn,
+        input.task_id,
+        input.exploration_id,
+        &input.asset_ids,
+    )
+    .await?;
     if input.task_id > 0 {
         let exp_id: i64 =
             sqlx::query_scalar("SELECT exploration_id FROM tasks WHERE id=$1")
@@ -868,6 +924,35 @@ pub fn check_kind_finding(kind: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn finding_assets_reject_mixed_scopes_without_disclosing_existence() {
+        let t = crate::require_pg!();
+        let mut tx = t.db.pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE tasks(id bigint, exploration_id bigint) ON COMMIT DROP;
+             CREATE TEMP TABLE assets(id bigint PRIMARY KEY, task_ids bigint[]) ON COMMIT DROP;
+             INSERT INTO tasks VALUES (1,10),(2,20);
+             INSERT INTO assets VALUES (11,'{1}'),(22,'{2}');",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for task in [1, 0] {
+            validate_finding_assets_tx(&mut tx, task, 10, &[11, 11])
+                .await
+                .unwrap();
+            let foreign = validate_finding_assets_tx(&mut tx, task, 10, &[11, 22])
+                .await
+                .unwrap_err();
+            let missing = validate_finding_assets_tx(&mut tx, task, 10, &[11, 33])
+                .await
+                .unwrap_err();
+            assert!(matches!(&foreign, DbError::InvalidArgument(_)));
+            assert_eq!(foreign.to_string(), missing.to_string());
+        }
+        tx.rollback().await.unwrap();
+    }
+
     #[test]
     fn test_valid_traffic_role_and_normalize_refs() {
         assert!(valid_traffic_role("baseline"));
@@ -953,5 +1038,13 @@ mod tests {
         assert_eq!(sorted_unique_i64(&[5, 0, 3, 5, -1, 3]), vec![-1, 0, 3, 5]);
         assert_eq!(format_bigint_array(&[3, 5]), "{3,5}");
         assert_eq!(format_bigint_array(&[]), "{}");
+    }
+
+    #[test]
+    fn test_finding_asset_ids_must_be_positive() {
+        assert!(validate_finding_asset_ids(&[]).is_ok());
+        assert!(validate_finding_asset_ids(&[1, 2]).is_ok());
+        assert!(validate_finding_asset_ids(&[0]).is_err());
+        assert!(validate_finding_asset_ids(&[-1]).is_err());
     }
 }

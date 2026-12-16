@@ -1602,6 +1602,22 @@ pub fn worker_message_response_payload(task_id: i64, intent_id: i64, request_id:
     })
 }
 
+pub fn paused_worker_message_response_payload(
+    task_id: i64,
+    intent_id: i64,
+    request_id: &str,
+) -> Value {
+    json!({
+        "ok": true,
+        "task_id": task_id,
+        "intent_id": intent_id,
+        "id": intent_id,
+        "state": "paused",
+        "accepted": true,
+        "request_id": request_id,
+    })
+}
+
 pub fn rerun_intent_payload(task_id: i64, intent_id: i64, reopened: i64) -> Value {
     json!({
         "ok": true,
@@ -1660,32 +1676,100 @@ pub async fn send_worker_message(
     if node.kind != apex_db::constants::KIND_INTENT {
         return Err(ApiError::bad_request("node is not an intent"));
     }
+    if apex_db::tasks::is_terminal(&task.status) {
+        return Err(ApiError::conflict("cannot reply to a terminal task"));
+    }
+    if node.state == "paused" || task.paused {
+        if !matches!(node.state.as_str(), "running" | "paused") {
+            return Err(ApiError::conflict(
+                "only running or paused intents can receive operator messages",
+            ));
+        }
+        let request_id = resolve_worker_request_id(&body.request_id);
+        let activity = apex_db::exploration::Activity {
+            // Keep the reply in this worker's transcript without resuming it.
+            node_id: Some(iid),
+            worker: "operator".into(),
+            kind: "user".into(),
+            summary: msg.to_string(),
+            detail: msg.to_string(),
+            metadata: json!({
+                "request_id": request_id,
+                "intent_id": iid,
+                "reply_mode": "paused"
+            }),
+            ..Default::default()
+        };
+        match store
+            .append_operator_activity_once(
+                id,
+                &request_id,
+                iid,
+                apex_db::exploration::OperatorActivityMode::Paused,
+                &activity,
+            )
+            .await?
+        {
+            apex_db::exploration::OperatorActivityInsert::Inserted(_)
+            | apex_db::exploration::OperatorActivityInsert::Duplicate(_) => {}
+            apex_db::exploration::OperatorActivityInsert::Conflict => {
+                return Err(ApiError::conflict(
+                    "request_id was already used for a different operator message",
+                ));
+            }
+            apex_db::exploration::OperatorActivityInsert::StateChanged => {
+                return Err(ApiError::conflict("worker state changed; refresh before replying"));
+            }
+        }
+        return ok_json(paused_worker_message_response_payload(id, iid, &request_id));
+    }
+
     if node.state != "running" {
         return Err(ApiError::conflict(
             "only running intents can receive worker messages",
         ));
     }
 
-    srv.runtime
-        .steer_work(iid, msg)
-        .map_err(ApiError::conflict)?;
-
     let request_id = resolve_worker_request_id(&body.request_id);
-    let _ = srv
-        .runtime
-        .emit_activity(
-            &task,
-            apex_db::exploration::Activity {
-                node_id: Some(iid),
-                worker: "operator".into(),
-                kind: "user".into(),
-                summary: msg.to_string(),
-                detail: msg.to_string(),
-                metadata: json!({ "request_id": request_id }),
-                ..Default::default()
-            },
+    let activity = apex_db::exploration::Activity {
+        node_id: Some(iid),
+        worker: "operator".into(),
+        kind: "user".into(),
+        summary: msg.to_string(),
+        detail: msg.to_string(),
+        metadata: json!({
+            "request_id": request_id,
+            "intent_id": iid,
+            "reply_mode": "running"
+        }),
+        ..Default::default()
+    };
+    let inserted = match store
+        .append_operator_activity_once(
+            id,
+            &request_id,
+            iid,
+            apex_db::exploration::OperatorActivityMode::Running,
+            &activity,
         )
-        .await;
+        .await?
+    {
+        apex_db::exploration::OperatorActivityInsert::Inserted(_) => true,
+        apex_db::exploration::OperatorActivityInsert::Duplicate(_) => false,
+        apex_db::exploration::OperatorActivityInsert::Conflict => {
+            return Err(ApiError::conflict(
+                "request_id was already used for a different operator message",
+            ));
+        }
+        apex_db::exploration::OperatorActivityInsert::StateChanged => {
+            return Err(ApiError::conflict("worker state changed; refresh before replying"));
+        }
+    };
+    if inserted {
+        srv.runtime
+            .steer_work(iid, msg)
+            .map_err(ApiError::conflict)?;
+    }
 
     ok_json(worker_message_response_payload(id, iid, &request_id))
 }
@@ -2114,6 +2198,13 @@ mod tests {
         assert_eq!(msg_resp["state"], json!("running"));
         assert_eq!(msg_resp["id"], json!(44));
         assert_eq!(msg_resp["request_id"], json!("req-123"));
+
+        let paused_resp = paused_worker_message_response_payload(10, 44, "req-123");
+        assert_eq!(paused_resp["accepted"], json!(true));
+        assert_eq!(paused_resp["state"], json!("paused"));
+        assert_eq!(paused_resp["task_id"], json!(10));
+        assert_eq!(paused_resp["intent_id"], json!(44));
+        assert_eq!(paused_resp["request_id"], json!("req-123"));
 
         let rerun_one = rerun_intent_payload(10, 44, 1);
         assert_eq!(rerun_one["ok"], json!(true));

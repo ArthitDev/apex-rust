@@ -59,7 +59,7 @@ test("normalizeTaskList and normalizeActiveTask support both Rust and legacy pay
   assert.equal(bare.tasks.length, 1);
   assert.equal(bare.active, "");
 
-  const wrapped = normalizeTaskList({ tasks: [{ id: "7" }], active_task_id: 7 });
+  const wrapped = normalizeTaskList({ tasks: [{ id: 7 }], active_task_id: 7 });
   assert.equal(wrapped.active, "7");
 
   assert.deepEqual(normalizeActiveTask({ active_task_id: 42 }), { active: "42" });
@@ -203,6 +203,21 @@ test("assets, workspace, traffic, hooks, notify, llmRecords, python, commands, l
 
   const cmds = normalizeCommandsResp([{ id: 1, tool: "bash" }]);
   assert.equal(cmds.total, 1);
+
+  const legacyTuple = normalizeCommandsResp([
+    [{ id: 2, tool: "Bash", command: null }],
+    228,
+  ]);
+  assert.equal(legacyTuple.total, 228);
+  assert.equal(legacyTuple.commands.length, 1);
+  assert.equal(legacyTuple.commands[0].command, "");
+
+  const wrappedCmds = normalizeCommandsResp({
+    commands: [{ id: 3, tool: "WebFetch", command: { url: "https://example.test" } }],
+    total: 9,
+  });
+  assert.equal(wrappedCmds.total, 9);
+  assert.equal(wrappedCmds.commands[0].command, '{"url":"https://example.test"}');
 
   const logs = normalizeLogsHistory([{ seq: 1, text: "line" }], 200);
   assert.equal(logs.items.length, 1);

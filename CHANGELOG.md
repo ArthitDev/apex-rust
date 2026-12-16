@@ -2,6 +2,31 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.5] - 2026-12-17
+
+### Added
+
+- **Operator replies to paused Workers.** `POST /api/tasks/{task_id}/intents/{intent_id}/messages` now accepts operator replies while the Worker is paused, persists them once per `request_id` (idempotent retries, conflict on different content, state-change rejection), keeps both Worker and task paused, and returns `{ok, task_id, intent_id, id, state:"paused", accepted:true, request_id}`. The Sessions tab composer sends while paused, reloads the authoritative transcript, shows the saved message exactly once after reload, and offers an explicit **Continue directly** action. PostgreSQL integration tests and browser fixtures cover concurrent retries, cross-task/terminal rejection, stale retries after resume, and persistence across reload.
+- **Real audit and runtime-status reads.** `GET /api/audit` returns persisted security-audit rows, `GET /api/security/audit/verify` reports explicit `status`/`event_count`/`scope` coverage, and dashboard stats derive engine mode and LLM availability from persisted task/profile state instead of hardcoded idle values.
+- **Finding asset-scope validation.** `record_finding` now validates all referenced asset IDs before creating the finding node or anchors; mixed-scope or missing assets are rejected with the same error so existence is not disclosed.
+
+### Fixed
+
+- **Settings updates merge instead of replacing the whole blob.** `PUT /api/settings` merges the patch into `app.settings` instead of erasing unrelated keys, and mirrors notification settings (`notify_enabled`, public base URL, digest interval, render limits) to the keys the notifier reads.
+- **Notifications API/UI parity.** `GET /api/notify/meta` now returns channel-kind metadata (`default_rate_per_min`, `secret_keys`), enabled/public-base-URL/digest settings and delivery stats; channel listing masks credentials and includes `secret_keys`/boolean `enabled`; create/update accept the UI payload shape, preserve masked secrets, validate kind/mode/rate, reject kind changes, and `POST /api/notify/channels/{id}/test` actually invokes the notifier. Fixes the Notifications page crash (`channels_on`).
+- **Tool execution history API.** `GET /api/commands` now honors `page`/`size` and returns `{commands, total}` instead of the mis-ordered tuple that produced an empty page; the frontend normalizer also accepts the legacy tuple shape and tolerates missing command text. Fixes the Tool Execution page crash (`split`).
+- **Traffic exchange detail API/UI parity.** `GET /api/traffic/exchange` now returns the `{id, ts, req, resp, stream_kind, stream_count}` shape expected by the Traffic inspector, reconstructs raw HTTP messages, reads spilled blobs and decodes gzip response bodies for display. Fixes the Traffic row-click crash (`trim`).
+- **Task list numeric IDs.** `normalizeTaskList` coerces task IDs to strings so pages that call `localeCompare` work against the Rust backend's integer IDs.
+- **Task goals storage migration.** Added migration `0036_task_goals.sql` (and matching `schema.sql` DDL) for the `task_goals` table referenced by `/api/tasks/{id}/goals`, fixing the Overview 500 when the table is missing.
+- **Target-approval port boundary.** A target pin approved for one port no longer authorizes another service port on the same host on the early lookup path; explicit all-ports pins still cover requested ports.
+- **Planner `ask_operator` handoff.** When the Planner (no intent token) calls `ask_operator`, the task is persisted paused and the engine cancels the turn before handing off to the operator.
+
+### Security
+
+- **Persistent changes fail closed when audit storage is unavailable.** Governance runtime hooks and security handlers now treat audit persistence failure as a blocking error for persistent platform changes and emit explicit empty-chain coverage instead of claiming verification of unchecked events.
+- **Notification secrets are masked in API responses.** Stored channel credentials are returned as `__masked__…` hints; updates merge masked values back into stored configs and reject destination changes without fresh credentials.
+- **Target scope and audit integrity hardening.** Added regression coverage for mixed-scope finding assets, target-pin port isolation, persisted audit chain status, planner pause handoff, and settings merge semantics.
+
 ## [0.9.4] - 2026-12-16
 
 ### Added
@@ -1583,7 +1608,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/dek1billiontoken/apex/compare/v0.9.4...v0.9.5
 [0.9.3]: https://github.com/dek1billiontoken/apex/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/dek1billiontoken/apex/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/dek1billiontoken/apex/compare/v0.9.0...v0.9.1

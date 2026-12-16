@@ -501,7 +501,8 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       return { ...state, composer: { ...state.composer, input: action.input, attachments: action.attachments } };
 
     case "workerMessageChanged":
-      // Editing the message makes it a new request.
+      // Editing the message makes it a new request. A failed send leaves both the
+      // draft and requestId intact so retrying cannot persist a duplicate reply.
       return { ...state, workerChat: { ...state.workerChat, message: action.message, requestId: "" } };
     case "workerSideQuestionSent":
       return { ...state, workerChat: { ...state.workerChat, message: "" } };

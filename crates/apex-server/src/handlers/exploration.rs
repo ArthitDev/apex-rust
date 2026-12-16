@@ -1649,8 +1649,19 @@ pub async fn pg_usage_stats(
     ok_json(json!({ "by_profile": by_profile, "daily": daily }))
 }
 
-pub async fn get_audit(State(_srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
-    ok_json(json!([]))
+pub async fn get_audit(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
+    let rows = srv
+        .db()
+        .list_security_audit_events(&apex_db::security_governance::SecurityAuditFilter {
+            limit: 200,
+            ..Default::default()
+        })
+        .await?;
+    ok_json(audit_events_payload(rows))
+}
+
+fn audit_events_payload(rows: Vec<apex_db::security_governance::SecurityAuditEventRow>) -> Value {
+    json!(rows)
 }
 
 pub async fn gc(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
@@ -1686,6 +1697,34 @@ mod tests {
     use apex_db::finding_retests::FindingRetest;
     use apex_db::findings::DBFinding;
     use chrono::Utc;
+
+    #[test]
+    fn audit_payload_contains_only_persisted_rows() {
+        let row = apex_db::security_governance::SecurityAuditEventRow {
+            seq: 7,
+            event_id: "stored-event-7".into(),
+            trace_id: "trace-7".into(),
+            span_id: String::new(),
+            task_id: Some(42),
+            actor: "operator".into(),
+            event_type: "task.started".into(),
+            tool_name: "task".into(),
+            action: "start".into(),
+            risk_level: "low".into(),
+            summary: "stored event".into(),
+            payload_json: json!({"source": "database"}),
+            prev_hash: "previous-hash".into(),
+            event_hash: "event-hash".into(),
+            created_at: Utc::now(),
+        };
+
+        let payload = audit_events_payload(vec![row]);
+        assert_eq!(payload.as_array().unwrap().len(), 1);
+        assert_eq!(payload[0]["seq"], json!(7));
+        assert_eq!(payload[0]["event_id"], json!("stored-event-7"));
+        assert_eq!(payload[0]["summary"], json!("stored event"));
+        assert_eq!(audit_events_payload(Vec::new()), json!([]));
+    }
 
     #[test]
     fn task_query_maps_all_finding_filters_and_pagination() {

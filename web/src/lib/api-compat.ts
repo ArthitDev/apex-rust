@@ -69,17 +69,14 @@ export function toNumericIds(ids: ReadonlyArray<string | number>): number[] {
 }
 
 export function normalizeTaskList(raw: unknown): { tasks: Task[]; active: string } {
+  const normalizeRows = (rows: Task[]): Task[] => rows.map((task) => ({ ...task, id: String(task.id) }));
   if (Array.isArray(raw)) {
-    return { tasks: raw as Task[], active: "" };
+    return { tasks: normalizeRows(raw as Task[]), active: "" };
   }
   if (isRecord(raw)) {
-    const tasks = Array.isArray(raw.tasks) ? (raw.tasks as Task[]) : [];
+    const tasks = Array.isArray(raw.tasks) ? normalizeRows(raw.tasks as Task[]) : [];
     const active =
-      typeof raw.active === "string"
-        ? raw.active
-        : raw.active_task_id != null
-          ? String(raw.active_task_id)
-          : "";
+      typeof raw.active === "string" ? raw.active : raw.active_task_id != null ? String(raw.active_task_id) : "";
     return { tasks, active };
   }
   return { tasks: [], active: "" };
@@ -98,19 +95,9 @@ export function normalizeTaskGoal(raw: unknown): TaskGoal {
     return { id: "", text: "", state: "open", ts: "" };
   }
   const achieved = raw.achieved === true;
-  const rawState =
-    typeof raw.state === "string"
-      ? raw.state
-      : typeof raw.status === "string"
-        ? raw.status
-        : undefined;
+  const rawState = typeof raw.state === "string" ? raw.state : typeof raw.status === "string" ? raw.status : undefined;
   const state = rawState ?? (achieved ? "met" : "open");
-  const text =
-    typeof raw.text === "string"
-      ? raw.text
-      : typeof raw.title === "string"
-        ? raw.title
-        : "";
+  const text = typeof raw.text === "string" ? raw.text : typeof raw.title === "string" ? raw.title : "";
   const vulnclass =
     typeof raw.vulnclass === "string"
       ? raw.vulnclass
@@ -136,11 +123,7 @@ export function normalizeTaskGoals(raw: unknown): TaskGoal[] {
 export function normalizeFinding(raw: unknown): Finding {
   if (!isRecord(raw)) return raw as Finding;
   const vulnclass =
-    typeof raw.vulnclass === "string"
-      ? raw.vulnclass
-      : typeof raw.vuln_class === "string"
-        ? raw.vuln_class
-        : undefined;
+    typeof raw.vulnclass === "string" ? raw.vulnclass : typeof raw.vuln_class === "string" ? raw.vuln_class : undefined;
   if (vulnclass !== undefined && raw.vulnclass === undefined) {
     return { ...(raw as unknown as Finding), vulnclass };
   }
@@ -318,9 +301,10 @@ export function normalizeIntentsPage(raw: unknown, limit = 300): { items: TaskNo
   return { items: [], hasMore: false };
 }
 
-export function normalizeMainSessions(
-  raw: unknown,
-): { sessions: { seq: number; created_at: string }[]; current: number } {
+export function normalizeMainSessions(raw: unknown): {
+  sessions: { seq: number; created_at: string }[];
+  current: number;
+} {
   if (Array.isArray(raw)) {
     const sessions = raw as { seq: number; created_at: string }[];
     const current = sessions.reduce((max, s) => (typeof s.seq === "number" && s.seq > max ? s.seq : max), 0);
@@ -382,12 +366,7 @@ export function normalizeAssetsList(raw: unknown): { assets: Asset[]; total: num
   }
   if (isRecord(raw)) {
     const assets = unwrapList<Asset>(raw, "assets", "items");
-    const total =
-      typeof raw.total === "number"
-        ? raw.total
-        : typeof raw.count === "number"
-          ? raw.count
-          : assets.length;
+    const total = typeof raw.total === "number" ? raw.total : typeof raw.count === "number" ? raw.count : assets.length;
     return { assets, total };
   }
   return { assets: [], total: 0 };
@@ -497,12 +476,25 @@ export function normalizeDetectPython(raw: unknown): { python_interpreter: strin
 }
 
 export function normalizeCommandsResp(raw: unknown): { commands: CommandRecord[]; total: number } {
+  const normalizeRows = (rows: unknown[]): CommandRecord[] =>
+    rows.filter(isRecord).map((row) => {
+      const command = (row as unknown as CommandRecord).command as unknown;
+      return {
+        ...(row as unknown as CommandRecord),
+        command: typeof command === "string" ? command : command == null ? "" : JSON.stringify(command),
+      };
+    });
   if (Array.isArray(raw)) {
-    const commands = raw as CommandRecord[];
+    // Legacy Rust tuple shape: [[records...], total].
+    if (raw.length === 2 && Array.isArray(raw[0]) && typeof raw[1] === "number") {
+      const commands = normalizeRows(raw[0]);
+      return { commands, total: raw[1] };
+    }
+    const commands = normalizeRows(raw);
     return { commands, total: commands.length };
   }
   if (isRecord(raw)) {
-    const commands = unwrapList<CommandRecord>(raw, "commands", "items");
+    const commands = normalizeRows(unwrapList<unknown>(raw, "commands", "items"));
     return {
       commands,
       total: typeof raw.total === "number" ? raw.total : commands.length,

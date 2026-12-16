@@ -1107,7 +1107,7 @@ type MockIntentControlResult = { ok: boolean; state?: string; error?: string };
 type MockWorkerMessage = {
   intentId: string;
   message: string;
-  state: "open" | "running";
+  state: "paused";
   activitySeq: number;
 };
 
@@ -1155,15 +1155,13 @@ function sendMockWorkerMessage(
     return { ok: false, state: intent.state, error: "message cannot exceed 4000 characters" };
   }
 
-  // The real endpoint transitions the intent paused->running, records the user turn,
-  // and runs it in a dedicated goroutine outside the worker pool. Keep the mock in
-  // sync: flip to running immediately and emit the visible user activity.
-  intent.state = "running";
+  // Persist the operator reply for the next manual continuation. Sending a reply
+  // must not resume the paused worker.
   const activitySeq = nextMockWorkerMessageActivitySeq++;
   const workerMessage: MockWorkerMessage = {
     intentId: id,
     message: normalizedMessage,
-    state: "running",
+    state: "paused",
     activitySeq,
   };
   mockWorkerMessages.set(normalizedRequestId, workerMessage);
@@ -1846,7 +1844,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!result.ok) throw new Error(result.error ?? "Worker state has changed");
     return {
       id: Number(id.replace(/\D/g, "")) || 0,
-      state: result.state ?? "running",
+      state: result.state ?? "paused",
       accepted: true,
       request_id: result.requestId ?? "",
     };
@@ -2606,6 +2604,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const limit = Math.max(1, Number(q.get("limit") ?? 300));
     const items = mockActivity.filter((item) => item.seq > since).slice(0, limit);
     return { items, cursor: items.length ? items[items.length - 1].seq : since };
+  }
+  if (path === "/exploration/activity/history" && m === "GET") {
+    const session = q.get("session") ?? "";
+    const intentId = session.startsWith("intent:") ? session.slice("intent:".length) : "";
+    const matching = intentId ? mockActivity.filter((item) => item.intent_id === intentId) : [];
+    const before = Number(q.get("before") ?? 0);
+    const limit = Math.max(1, Number(q.get("limit") ?? 200));
+    const eligible = before > 0 ? matching.filter((item) => item.seq < before) : matching;
+    const items = eligible.slice(-limit);
+    return {
+      items,
+      snapshot_cursor: mockActivity.reduce((maximum, item) => Math.max(maximum, item.seq), 0),
+      earliest_cursor: matching[0]?.seq ?? 0,
+      has_more: eligible.length > items.length,
+    };
   }
   if (seg[0] === "exploration" && seg[1] === "activity" && seg.length === 3) {
     const a = mockActivity.find((x) => x.seq === Number(seg[2]));

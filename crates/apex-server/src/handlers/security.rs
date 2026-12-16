@@ -63,7 +63,7 @@ pub async fn record_governance_audit(
 ) {
     let clean_summary = redact_str(summary);
     let clean_payload = redact_json(&payload);
-    let _ = srv
+    let persisted = srv
         .db()
         .append_security_audit_event(NewSecurityAuditRow {
             trace_id: task_id
@@ -80,6 +80,9 @@ pub async fn record_governance_audit(
             payload_json: clean_payload.clone(),
         })
         .await;
+    if persisted.is_err() {
+        tracing::error!(event_type, ?task_id, "security audit persistence failed");
+    }
     srv.audit_chain.append(apex_guard::NewAuditEvent {
         trace_id: task_id
             .map(|t| format!("task-{t}"))
@@ -484,8 +487,28 @@ pub async fn list_security_audit_events(
 pub async fn verify_security_audit_chain(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
     let rows = srv.db().list_all_security_audit_events_asc().await?;
     let events: Vec<ChainedAuditEvent> = rows.into_iter().map(db_row_to_chained).collect();
-    let report = verify_chain(&events);
-    ok_json(json!(report))
+    ok_json(audit_chain_report(&events))
+}
+
+/// Adds explicit coverage context to the cryptographic verification result.
+/// An empty persisted table is a valid empty chain, but is not evidence that any
+/// audit events were checked.
+fn audit_chain_report(events: &[ChainedAuditEvent]) -> Value {
+    let report = verify_chain(events);
+    let status = if events.is_empty() {
+        "empty"
+    } else if report.valid {
+        "valid"
+    } else {
+        "invalid"
+    };
+    let mut value = serde_json::to_value(report).expect("audit verification report serializes");
+    if let Value::Object(ref mut fields) = value {
+        fields.insert("status".to_string(), json!(status));
+        fields.insert("event_count".to_string(), json!(events.len()));
+        fields.insert("scope".to_string(), json!("all_persisted_events"));
+    }
+    value
 }
 
 pub async fn export_security_audit_events(
@@ -1116,4 +1139,55 @@ pub async fn rotate_policy_key_handler(
     )
     .await;
     ok_json(json!(rec))
+}
+
+#[cfg(test)]
+mod audit_read_tests {
+    use super::*;
+
+    fn persisted_event() -> ChainedAuditEvent {
+        apex_guard::AuditChain::new()
+            .append(apex_guard::NewAuditEvent {
+                trace_id: "trace-1".into(),
+                span_id: String::new(),
+                task_id: Some(1),
+                actor: "auditor".into(),
+                event_type: "audit.test".into(),
+                tool_name: "audit".into(),
+                action: "read".into(),
+                risk_level: "low".into(),
+                summary: "persisted test event".into(),
+                payload_json: json!({"source": "test"}),
+            })
+    }
+
+    #[test]
+    fn audit_verification_report_marks_empty_database_without_claiming_checked_events() {
+        let report = audit_chain_report(&[]);
+
+        assert_eq!(report["status"], json!("empty"));
+        assert_eq!(report["scope"], json!("all_persisted_events"));
+        assert_eq!(report["event_count"], json!(0));
+        assert_eq!(report["checked"], json!(0));
+        // The empty chain is structurally valid, but status makes the lack of
+        // persisted evidence explicit to consumers.
+        assert_eq!(report["valid"], json!(true));
+    }
+
+    #[test]
+    fn audit_verification_report_distinguishes_valid_and_tampered_persisted_events() {
+        let valid_event = persisted_event();
+        let valid = audit_chain_report(std::slice::from_ref(&valid_event));
+        assert_eq!(valid["status"], json!("valid"));
+        assert_eq!(valid["event_count"], json!(1));
+        assert_eq!(valid["checked"], json!(1));
+
+        let mut tampered_event = valid_event;
+        tampered_event.summary.push_str(" (changed)");
+        let invalid = audit_chain_report(&[tampered_event]);
+        assert_eq!(invalid["status"], json!("invalid"));
+        assert_eq!(invalid["valid"], json!(false));
+        assert_eq!(invalid["first_tampered_seq"], json!(1));
+        assert_eq!(invalid["event_count"], json!(1));
+    }
 }

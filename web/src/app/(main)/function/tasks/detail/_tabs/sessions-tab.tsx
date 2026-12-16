@@ -625,7 +625,7 @@ export function SessionsTab({
   // guarded so a switch away can't corrupt the view.
   const loadSession = React.useCallback(
     (key: string) => {
-      if (MOCK) return; // MOCK preloads everything up front
+      if (MOCK && !key.startsWith("intent:")) return;
       if (loadingKeysRef.current.has(key)) return; // already in flight (e.g. main on mount)
       loadingKeysRef.current.add(key);
       const token = (reqTokenRef.current[key] ?? 0) + 1;
@@ -1392,11 +1392,16 @@ export function SessionsTab({
     api
       .sendWorkerMessage(taskId, intentId, message, requestId)
       .then((result) => {
-        // The server records the user turn and streams the run over SSE, so there is
-        // no optimistic insert: the message and the continuation arrive live.
-        patchIntentState(intentId, result.state);
+        // A paused-worker reply is persisted for the next manual continuation. Keep
+        // the worker paused and reload its authoritative transcript; never echo it
+        // optimistically as an activity row.
+        if (!result.accepted || result.state !== "paused" || result.request_id !== requestId) {
+          throw new Error(t("Worker reply was not confirmed; retrying will reuse the same request"));
+        }
+        patchIntentState(intentId, "paused");
+        loadSession(`intent:${intentId}`);
         dispatch({ type: "workerMessageSent" });
-        toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: intentId }));
+        toast.success(t("Reply saved for Worker #{id}; execution remains paused", { id: intentId }));
       })
       .catch((error) => {
         toast.error(t("Send failed: {error}", { error: (error as Error).message || t("please retry later") }));

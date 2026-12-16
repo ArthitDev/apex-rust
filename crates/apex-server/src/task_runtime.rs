@@ -348,6 +348,24 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
+    /// A planner has no intent token. Persist the handoff before cancelling
+    /// its own turn, serialized with manual pause/resume and deletion.
+    pub(crate) async fn pause_for_operator(&self, task_id: i64) -> Result<(), String> {
+        let _control = self.engine.conc.lock().await;
+        let _op = self.engine.begin_task_op_guard(task_id)
+            .ok_or("task is being deleted")?;
+        let db = self.mgr.pg();
+        let task = db.get_task(task_id).await
+            .map_err(|_| "cannot load task for operator handoff")?
+            .ok_or("task not found")?;
+        if apex_db::tasks::is_terminal(&task.status) {
+            return Err("cannot pause a terminal task".into());
+        }
+        let result = db.set_paused(task_id, true).await;
+        self.engine.pause(task_id, apex_agent::cancelcause::abort_operator_handoff());
+        result.map_err(|_| "operator pause is active but could not be saved".into())
+    }
+
     pub fn new(engine: Arc<Engine>, mgr: Arc<Manager>, broadcaster: Arc<Broadcaster>) -> Arc<Self> {
         Arc::new(Self {
             engine,
@@ -2206,6 +2224,19 @@ mod tests {
         assert_eq!(state, "done");
         rt.stop_task(task.id).await;
         let _ = db.delete_task(task.id).await;
+    }
+
+    #[tokio::test]
+    async fn planner_handoff_persists_pause_and_stops_execution() {
+        let Some(db) = test_db().await else { return };
+        let rt = runtime_on(db.clone());
+        let task = db.create_task_with_options("handoff", "fixture", Default::default()).await.unwrap();
+        rt.pause_for_operator(task.id).await.unwrap();
+        assert!(rt.engine.is_paused(task.id));
+        assert!(db.get_task(task.id).await.unwrap().unwrap().paused);
+        assert_eq!(rt.engine.exec_cancel_cause(task.id).unwrap().code,
+            apex_agent::cancelcause::abort_operator_handoff().code);
+        db.delete_task(task.id).await.unwrap();
     }
 
     /// A paused task never reaches the planner.

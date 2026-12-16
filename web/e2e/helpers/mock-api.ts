@@ -12,15 +12,7 @@ import type {
   SecurityAuditEvent,
 } from "../../src/lib/types";
 
-const ALL_ROLES = [
-  "admin",
-  "security_admin",
-  "security_operator",
-  "approver",
-  "operator",
-  "auditor",
-  "viewer",
-];
+const ALL_ROLES = ["admin", "security_admin", "security_operator", "approver", "operator", "auditor", "viewer"];
 
 function toBase64Url(input: string): string {
   return Buffer.from(input, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -335,7 +327,9 @@ export async function setupAuthenticatedApp(
     users.filter((u) => !u.disabled_at && ["admin", "security_admin", "security_operator", "approver"].includes(u.role))
       .length;
 
-  const appendAudit = (partial: Omit<SecurityAuditEvent, "seq" | "event_id" | "prev_hash" | "event_hash" | "created_at">) => {
+  const appendAudit = (
+    partial: Omit<SecurityAuditEvent, "seq" | "event_id" | "prev_hash" | "event_hash" | "created_at">,
+  ) => {
     const prevHash = auditEvents[0]?.event_hash ?? "0".repeat(64);
     const seq = nextSeq++;
     auditEvents.unshift({
@@ -678,7 +672,8 @@ export async function setupAuthenticatedApp(
       const data = await mockHandle(method, fullPath, rawBody);
       return json(data ?? { ok: true });
     } catch (err) {
-      return json({ error: err instanceof Error ? err.message : "mock error" }, 500);
+      const error = err instanceof Error ? err.message : "mock error";
+      return json({ error }, error === "request_id already used by another Worker message" ? 409 : 500);
     }
   });
 

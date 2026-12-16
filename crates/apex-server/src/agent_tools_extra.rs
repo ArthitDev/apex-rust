@@ -1214,6 +1214,10 @@ pub(crate) fn ask_operator_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
             act.node_id = (c.intent_id > 0).then_some(c.intent_id);
             act.worker = c.worker.clone();
             rt.emit_activity(&task, act).await;
+            if c.intent_id <= 0 {
+                rt.pause_for_operator(c.task_id).await?;
+                return Ok("Question delivered. Task paused pending operator input.".into());
+            }
             if c.intent_id > 0 {
                 rt.engine
                     .control_work_with_cause(

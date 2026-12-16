@@ -5,8 +5,10 @@ use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine as _;
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -500,6 +502,74 @@ pub async fn delete_all_traffic(State(srv): State<Arc<Server>>) -> ApiResult<Jso
     ok_json(json!({ "deleted": deleted, "reclaimed": 0 }))
 }
 
+const MAX_TRAFFIC_DETAIL_BODY_BYTES: usize = 512 * 1024;
+
+fn exchange_body_bytes(tr: &ApexTraffic, blob: &str, inline: &[u8]) -> Vec<u8> {
+    if !blob.is_empty()
+        && let Ok(path) = tr.blob_path(blob)
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        return bytes;
+    }
+    inline.to_vec()
+}
+
+fn decode_display_body(body: &[u8]) -> Vec<u8> {
+    if body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+        let mut decoded = Vec::new();
+        let decoder = GzDecoder::new(body);
+        if decoder
+            .take(MAX_TRAFFIC_DETAIL_BODY_BYTES as u64)
+            .read_to_end(&mut decoded)
+            .is_ok()
+            && !decoded.is_empty()
+        {
+            return decoded;
+        }
+    }
+    body.to_vec()
+}
+
+fn format_http_message(head: &str, body: &[u8]) -> String {
+    let body = if body.len() > MAX_TRAFFIC_DETAIL_BODY_BYTES {
+        &body[..MAX_TRAFFIC_DETAIL_BODY_BYTES]
+    } else {
+        body
+    };
+    let mut out = String::with_capacity(head.len() + body.len() + 4);
+    out.push_str(head);
+    if body.is_empty() {
+        return out;
+    }
+    if out.ends_with("\r\n\r\n") || out.ends_with("\n\n") {
+        // Head already carries the blank line separating headers from body.
+    } else if out.ends_with("\r\n") {
+        out.push_str("\r\n");
+    } else if out.ends_with('\n') {
+        out.push('\n');
+    } else if !out.is_empty() {
+        out.push_str("\r\n\r\n");
+    }
+    out.push_str(&String::from_utf8_lossy(body));
+    out
+}
+
+pub fn format_traffic_detail_response(
+    detail: &apex_traffic::ExchangeDetail,
+    req_body: &[u8],
+    resp_body: &[u8],
+) -> Value {
+    let resp_display = decode_display_body(resp_body);
+    json!({
+        "id": detail.summary.id,
+        "ts": detail.summary.ts,
+        "req": format_http_message(&detail.req_head, req_body),
+        "resp": format_http_message(&detail.resp_head, &resp_display),
+        "stream_count": 0,
+        "stream_kind": "",
+    })
+}
+
 pub async fn get_traffic_exchange(
     State(srv): State<Arc<Server>>,
     Query(q): Query<TrafficQuery>,
@@ -516,7 +586,11 @@ pub async fn get_traffic_exchange(
         .detail(id)
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::not_found("exchange not found"))?;
-    ok_json(detail)
+    let req_body = exchange_body_bytes(tr, &detail.req_blob, &detail.req_body);
+    let resp_body = exchange_body_bytes(tr, &detail.resp_blob, &detail.resp_body);
+    ok_json(format_traffic_detail_response(
+        &detail, &req_body, &resp_body,
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1351,5 +1425,40 @@ mod tests {
         let resp = build_hosts_response(Some(&tr)).unwrap();
         assert_eq!(resp["hosts"][0]["host"], "one.test");
         assert_eq!(resp["hosts"][0]["count"], 1);
+    }
+
+    #[test]
+    fn exchange_detail_response_matches_frontend_traffic_detail_shape() {
+        let detail = apex_traffic::ExchangeDetail {
+            summary: ExchangeSummary {
+                id: "ex-1".into(),
+                ts: 123,
+                host: "example.test".into(),
+                method: "GET".into(),
+                url: "https://example.test/".into(),
+                status: 200,
+                content_type: "text/html".into(),
+                ..Default::default()
+            },
+            req_head: "GET / HTTP/1.1\nHost: example.test\n".into(),
+            resp_head: "HTTP/1.1 200\nContent-Encoding: gzip\n".into(),
+            ..Default::default()
+        };
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        use std::io::Write as _;
+        enc.write_all(b"<html>ok</html>").unwrap();
+        let gz = enc.finish().unwrap();
+
+        let payload = format_traffic_detail_response(&detail, b"", &gz);
+        assert_eq!(payload["id"], json!("ex-1"));
+        assert_eq!(payload["ts"], json!(123));
+        let req = payload["req"].as_str().unwrap();
+        assert!(req.contains("GET / HTTP/1.1"));
+        assert!(req.contains("Host: example.test"));
+        let resp = payload["resp"].as_str().unwrap();
+        assert!(resp.contains("HTTP/1.1 200"));
+        assert!(resp.contains("<html>ok</html>"));
+        assert_eq!(payload["stream_kind"], json!(""));
+        assert_eq!(payload["stream_count"], json!(0));
     }
 }
