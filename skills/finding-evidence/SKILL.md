@@ -33,9 +33,9 @@ vulnerability until proven.
 - Find captures with `traffic_search`, read `traffic_get`, fetch blobs with `traffic_blob`, read
   streams with `traffic_messages`. **Use real `traffic_id`s from this task; never invent ids,
   domains+time guesses, or quotes.**
-- **`bind_finding_traffic`** binds snapshots; roles **`baseline|proof|verification|supporting`**,
+- **`bind_finding_traffic`** (`reporter` role) binds snapshots; roles **`baseline|proof|verification|supporting`**,
   order preserved, `note`. `proof`/`verification` for what proves it; `baseline` for before-state.
-  Can pass `traffic_refs` on `report_finding`, or `evidence_hint_id` (local hint only; inherited
+  Workers/planners attach `traffic_refs` on `report_finding`, or `evidence_hint_id` (local hint only; inherited
   evidence read-only cannot bind). Binding captures the **exact raw request/response**,
   content-addressed + verified; any failure rolls back the whole finding/binding.
 - **`get_finding_traffic`** re-read bindings + **`evidence_version`**. Re-check `version` before
@@ -52,7 +52,7 @@ vulnerability until proven.
 
 ## Prove goals (don't self-certify)
 
-- **`prove_goal(goal_id, evidence_id, reason)`** — evidence must be in **this task**; not
+- **`prove_goal(goal_id, evidence_id, reason)`** (`planner` role) — evidence must be in **this task**; not
   `third_party_intel`. 
   - **Fact:** `confidence=observed`, `provenance` verified `recorded_activity` or `operator_input`,
     `provenance_activity_id` matching recorded activity in this task; `target_response` insufficient;
@@ -66,7 +66,7 @@ vulnerability until proven.
 - **`goal_met`** only ends if no open goals; **not a route-exhaustion shortcut**; route-exhaustion
   needs `record_coverage` `discovery_artifact`; **`goal_met` unbound by default**. Keep
   goals/task safe. Prefer `prove_goal`.
-- **`record_coverage`** for tested surfaces; don't claim exhaustion without discovery artifact.
+- **`record_coverage`** (`worker` role) for tested surfaces; don't claim exhaustion without discovery artifact.
 
 ## Retest / verify
 

@@ -36,7 +36,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 |---|---|
 | grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `OUTDIR/harvest_static.py` |
 | Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `OUTDIR/harvest_static.py` and rerun |
-| Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
+| Repeating the same grep/command after ≥2 failures | Switch strategy: inspect spilled `tool-output/` logs or error output, adjust harvest, consult reference |
 | Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
 | Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
 | Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the recon boundary |

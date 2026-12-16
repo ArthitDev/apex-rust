@@ -24,12 +24,12 @@ For deployments connected to an external **ScopeSentry instance** through APEX's
 ### 1.3 Configure the MCP server in APEX
 
 In APEX, open **System -> MCP -> Add Server** (HTTP/Streamable HTTP transport):
-- **Name**: `scopesentry`
+- **Name**: `scopesentry` (note: APEX also pre-seeds an inactive placeholder row named `ScopeSentry`; tool names preserve the configured server's casing)
 - **URL**: `http://<your-host>:8082/mcp`
 - **Headers**: `X-API-Key: ssk_your-key` (or `Authorization: Bearer ssk_your-key`)
 - Bind it to the agents that should query ScopeSentry.
 
-In APEX, MCP tools are exposed with the server prefix `mcp__scopesentry__<tool>` (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with APEX's built-in `list_assets` or `list_tasks` tools).
+In APEX, MCP tools are exposed with the server prefix `mcp__<server_name>__<tool>` — `mcp__scopesentry__<tool>` when named `scopesentry`, or `mcp__ScopeSentry__<tool>` if using the pre-seeded `ScopeSentry` row (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with APEX's built-in `list_assets` or `list_tasks` tools).
 
 ---
 
@@ -86,9 +86,9 @@ When the user or context **already has a project constraint**, include `filter.p
 
 ### 3.2 Create a scan task
 
-1. `list_nodes` to get online node names
-2. `list_scan_templates` or `create_scan_template` to get the template **ObjectID**
-3. `create_scan_task`: `name` and `node` are required; `template` takes the template ID (not the template name)
+1. `mcp__scopesentry__list_nodes` to get online node names
+2. `mcp__scopesentry__list_scan_templates` or `mcp__scopesentry__create_scan_template` to get the template **ObjectID**
+3. `mcp__scopesentry__create_scan_task`: `name` and `node` are required; `template` takes the template ID (not the template name)
 
 **Target source `targetSource` (same as the Web UI):**
 
@@ -140,7 +140,7 @@ When the input is a **root domain** and **full information gathering** is requir
    - `targetSource`: `general`
    - `target`: all root domains (multiple lines)
    - Template: enable only `SubdomainScan` and `SubdomainSecurity` (subdomain scanning + subdomain takeover)
-   - Use `get_task` to wait for the task to finish
+   - Use `mcp__scopesentry__get_task` to wait for the task to finish
 
 2. **Stage 2 — follow-up modules**
    - `targetSource`: `subdomain`
@@ -161,9 +161,9 @@ flowchart LR
 
 ### 3.4 Create a scan template
 
-1. `list_plugin_modules` → module name list
-2. `list_plugins` (filterable by `module`) → each plugin's `hash` and default `parameter`
-3. `create_scan_template`: use `modules` to specify "module → array of plugin hashes"
+1. `mcp__scopesentry__list_plugin_modules` → module name list
+2. `mcp__scopesentry__list_plugins` (filterable by `module`) → each plugin's `hash` and default `parameter`
+3. `mcp__scopesentry__create_scan_template`: use `modules` to specify "module → array of plugin hashes"
 
 ---
 

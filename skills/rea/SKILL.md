@@ -6,7 +6,7 @@ mcps: rea
 
 # rea: binary and application reverse engineering
 
-The rea MCP server runs outside this agent container — either in its own sandboxed container (default `APEX_SANDBOX=required`; see `docs/security/MCP-CONTAINERS.th.md`) or on the host when an administrator runs it there. Its tools are named `mcp__rea__<tool>`. After this skill loads, their names appear as deferred tools: fetch each tool's schema with SearchExtraTools (for example `select:mcp__rea__open_binary`, or keywords like `rea strings`), then invoke it with ExecuteExtraTool. Use the tool that directly answers the question; do not enumerate the whole catalog.
+The rea MCP server runs outside this agent container — either in its own sandboxed container (default `APEX_SANDBOX=required`; see `docs/security/MCP-CONTAINERS.th.md`) or on the host when an administrator runs it there. Its tools are named `mcp__rea__<tool>`. After this skill loads via `Skill`, APEX dynamically unlocks those `mcp__rea__<tool>` tools onto your session tool list on the next turn — invoke each tool directly by its `mcp__rea__<tool>` name (for example `mcp__rea__open_binary`, `mcp__rea__search_strings`, `mcp__rea__close_binary`). Use the tool that directly answers the question; do not enumerate the whole catalog.
 
 ## 1. File paths: where the MCP server runs
 

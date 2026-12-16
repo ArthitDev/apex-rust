@@ -48,7 +48,7 @@ AMSI scanning (amsi.dll)       ◄─► AmsiScanBuffer patching; hardware-
 
 Working knowledge:
 
-- An EDR is not a black box. Its user-mode DLLs and providers can be loaded into IDA or Ghidra and read like any other binary; rea can assist with static structure on host-side copies.
+- An EDR is not a black box. Its user-mode DLLs and providers can be loaded into IDA or Ghidra (or analyzed with `ghidra_*` via `skills/ghidra/SKILL.md` / `mcp__rea__*` via `skills/rea/SKILL.md`) and read like any other binary.
 - Countermeasure classes must be combined: each surface needs its own answer, and ordering matters. Silencing telemetry before unhooking avoids the unhook alert arriving first.
 - Modern EDRs treat ETW plus kernel callbacks as the primary battlefield; user-mode unhooking alone is a dated answer.
 

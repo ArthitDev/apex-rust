@@ -99,7 +99,7 @@ Run the same harness against the patched build and confirm the clean result; an 
 
 ## Environment notes for this platform
 
-- The rea MCP server (`mcp__rea__*`) opens files read-only on the host and never executes targets. Use it for structure, strings, and symbol questions on either build; files must live under the shared data mount and rea takes host-side paths.
+- The rea MCP server (`mcp__rea__*`, unlocked by loading the `rea` skill via `Skill {"name": "rea"}`) opens files read-only and never executes targets. Use it for structure, strings, and symbol questions on either build; under the default sandboxed container mode (`APEX_SANDBOX=required`) it takes `/workspace/<relpath>`, and takes host-side paths only when an administrator runs `rea` on the host (see `skills/rea/SKILL.md`).
 - `ghidriff` needs Java plus a Ghidra install. Verify availability before promising a diff; if no diff toolchain exists, say so and stop.
 - PoC execution belongs in an authorized lab VM, never in the task container.
 

@@ -90,10 +90,8 @@ After each pass, **do not `cat` the jsonl into context.** Call `ingest_scan_outp
   any extracted values, kept as **quoted strings** in the fact detail; and
 - writes **an asset for the scanned target**.
 
-It writes **no findings, by design** — the tool docstring says *"no finding: verify a result
-before reporting it."* The returned summary is your index:
-`{events, facts_written, facts_existing, skipped, oversized_lines, over_cap, truncated,
-notable, asset_errors, fact_errors}`. Re-ingesting the same file adds nothing (idempotent).
+It writes **no findings, by design** — *"no finding: verify a result before reporting it."* The returned summary is your index:
+`{format, hosts, ports, urls, events, skipped, oversized_lines, over_cap, truncated, notable, assets_written, asset_errors, notable_facts_written}`. Re-ingesting the same file adds nothing duplicate to the graph (idempotent).
 Lines over 64 KiB or non-JSON are skipped and counted; a file over 256 MiB is refused; one
 file yields at most 50000 records. If `truncated` / `over_cap` is set, **narrow the next pass**
 (fewer tags/severities) rather than trying to read the raw file.
@@ -115,11 +113,12 @@ A template firing is **not** a confirmed vulnerability. Follow `finding-evidence
    the template false-positives — version-banner guesses, matches behind a 401/403, info-only
    signatures, out-of-scope hosts — and record why.
 3. Only a reproduced, in-scope, **impactful** issue becomes a `report_finding`
-   (`vulnclass` / `severity` / `summary` / `evidence` / `asset_ids`). Then `bind_finding_traffic`
-   with the **exact captured** request/response (roles `baseline` / `proof` / `verification`)
-   located via `traffic_search` → `traffic_get`, and `update_finding_report` with **verbatim**
-   `evidence_quotes` from the bound proof. `prove_goal` needs ≥1 server-verified bound
-   `traffic_ref` whose host matches the finding's asset.
+   (`vulnclass` / `severity` / `summary` / `evidence` / `asset_ids`, plus `traffic_refs` when
+   known). Downstream, `reporter` verifies and binds the **exact captured** request/response via
+   `bind_finding_traffic` (roles `baseline` / `proof` / `verification`) and writes the report via
+   `update_finding_report` with **verbatim** `evidence_quotes` from the bound proof, while `planner`
+   closes the goal with `prove_goal` (which needs ≥1 server-verified bound `traffic_ref` whose host
+   matches the finding's asset).
 4. nuclei results are `source=tool_output`: on their own they **never prove a goal** and are
    **never** `report_finding` fodder without reproduction. Out-of-scope matches stay intel
    facts; third-party-sourced info never becomes scope or a finding.

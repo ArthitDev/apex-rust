@@ -199,7 +199,7 @@ The outer field names (`response_code` / `code` / `data`) must match the A2 inte
 
 ## C. coverage mode: preload configuration
 
-Edit the `CONFIG` object at the top of `scripts/preload.js`, or replace it before CDP injection:
+Edit the `CONFIG` object at the top of `OUTDIR/preload.js` (copied from `scripts/preload.js`), or replace it before CDP injection:
 
 ```javascript
 const CONFIG = {
@@ -264,7 +264,7 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 
 | Symptom | Cause → fix |
 |---|---|
-| Few static APIs | Endpoint dialect mismatch → loosen the regex (section D) |
+| Few static APIs | Endpoint dialect mismatch → loosen the regex (section E) |
 | Chunk count ≪ manifest | CSS-only or undeployed chunks; 404s already retried |
 | runtime still shows the login page | Render gate is wrong → recheck A1: key name, container, encoding, domain |
 | Inside the shell but modules blank | Content gate → forge menus (A3); the `routes` paths may be wrong |
@@ -326,7 +326,7 @@ Record: **permission API paths**, **response field names**, **consuming chunk fi
 ### I2. Extract the routeMap
 
 ```bash
-python3 scripts/extract_route_map.py recon/js recon/
+python3 recon/extract_route_map.py recon/js recon/
 # produces recon/route_map.json
 ```
 
@@ -339,7 +339,7 @@ grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
 ### I3. Build the permission tree + stubs
 
 ```bash
-python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
+python3 recon/build_perm_tree.py recon/js recon/ --config recon/config.json
 ```
 
 Script logic:
