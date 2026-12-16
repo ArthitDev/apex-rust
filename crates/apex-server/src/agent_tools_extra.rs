@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::net::IpAddr;
 use std::path::Component;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,8 +45,11 @@ use apex_db::exploration::Node;
 use apex_db::task_credentials::TaskCredentialInput;
 use apex_db::task_todos::TaskTodoInput;
 use apex_sandbox::policy::is_never_allowed_ip;
+use apex_db::DB;
 use apex_support::harness::CoreTool;
 use apex_support::llm::Context;
+use apex_traffic::{ApexTraffic, FilterOptions};
+use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -1233,6 +1237,313 @@ pub(crate) fn ask_operator_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
 // Knowledge, digests & worker traces
 // ---------------------------------------------------------------------------
 
+pub(crate) async fn resolve_task_scope(
+    db: &DB,
+    caller_task_id: i64,
+    input: &Value,
+    tool: &str,
+) -> Result<apex_db::tasks::Task, String> {
+    let req_id = crate::orchestration::parse_profile_id(input.get("task_id"));
+    let effective_id = if caller_task_id > 0 {
+        let id = if req_id > 0 { req_id } else { caller_task_id };
+        if id != caller_task_id {
+            let caller = db
+                .get_task(caller_task_id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "task not found".to_string())?;
+            let (_, _, allowed) =
+                crate::finding_workflow::finding_provenance_in_task(Some(&caller), Some(id));
+            if !allowed {
+                return Err(format!(
+                    "{tool} refused: the current task cannot access task {id}"
+                ));
+            }
+        }
+        id
+    } else {
+        if req_id <= 0 {
+            return Err("task_id is required".into());
+        }
+        req_id
+    };
+    db.get_task(effective_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("task {effective_id} not found"))
+}
+
+async fn resolve_exp_for_call(
+    db: &DB,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    input: &Value,
+    tool: &str,
+) -> Result<(i64, i64), String> {
+    let req_id = crate::orchestration::parse_profile_id(input.get("task_id"));
+    if caller_task_id <= 0 && req_id <= 0 && default_exp_id > 0 {
+        return Ok((0, default_exp_id));
+    }
+    if caller_task_id > 0 && req_id <= 0 && default_exp_id > 0 {
+        return Ok((caller_task_id, default_exp_id));
+    }
+    let task = resolve_task_scope(db, caller_task_id, input, tool).await?;
+    if task.exploration_id <= 0 {
+        return Err(format!("task {} has no exploration graph", task.id));
+    }
+    Ok((task.id, task.exploration_id))
+}
+
+pub(crate) async fn run_list_task_findings(
+    db: &DB,
+    caller_task_id: i64,
+    input: &Value,
+) -> Result<String, String> {
+    let task = resolve_task_scope(db, caller_task_id, input, "list_task_findings").await?;
+    if task.exploration_id <= 0 {
+        return Ok("[]".into());
+    }
+    let findings = db
+        .exploration(task.exploration_id)
+        .list_by_kind(KIND_FINDING, 500)
+        .await
+        .map_err(|e| e.to_string())?;
+    let meta = db
+        .finding_meta_by_node_id(task.id)
+        .await
+        .unwrap_or_default();
+    let rows: Vec<Value> = findings
+        .iter()
+        .map(|n| {
+            let mut v = compact_node(n);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("task_id".into(), json!(task.id));
+                let fid = if n.finding_id > 0 {
+                    n.finding_id
+                } else {
+                    meta.get(&n.id).map(|m| m.id).unwrap_or(0)
+                };
+                if fid > 0 {
+                    obj.insert("finding_id".into(), json!(fid));
+                }
+                if let Some(m) = meta.get(&n.id) {
+                    if !m.status.is_empty() {
+                        obj.insert("status".into(), json!(m.status));
+                    }
+                    if m.traffic_count > 0 {
+                        obj.insert("traffic_count".into(), json!(m.traffic_count));
+                    }
+                }
+            }
+            v
+        })
+        .collect();
+    tool_json(&Value::Array(rows))
+}
+
+pub(crate) async fn run_get_task_node_detail(
+    db: &DB,
+    caller_task_id: i64,
+    input: &Value,
+) -> Result<String, String> {
+    let task = resolve_task_scope(db, caller_task_id, input, "get_task_node_detail").await?;
+    let id = parse_id(input.get("id"));
+    if id <= 0 {
+        return Err("id is required".into());
+    }
+    if task.exploration_id <= 0 {
+        return Err(format!("task {} has no exploration graph", task.id));
+    }
+    let Some(n) = db
+        .exploration(task.exploration_id)
+        .get_node(id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Err(format!("exploration node {id} not found"));
+    };
+    let mut out = json!({
+        "id": n.id,
+        "task_id": task.id,
+        "kind": n.kind,
+        "state": n.state,
+        "worker": n.origin,
+        "priority": n.priority,
+        "payload": n.payload,
+        "anchors": n.anchors,
+    });
+    if n.kind == KIND_FINDING {
+        let fid = if n.finding_id > 0 {
+            n.finding_id
+        } else {
+            db.finding_id_by_node_id(n.id).await.unwrap_or(0)
+        };
+        if fid > 0
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("finding_id".into(), json!(fid));
+        }
+    }
+    tool_json(&out)
+}
+
+pub(crate) async fn run_get_worker_trace(
+    db: &DB,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    input: &Value,
+) -> Result<String, String> {
+    let id = parse_id(input.get("intent_id"));
+    if id <= 0 {
+        return Err("intent_id is required".into());
+    }
+    let (_, target_exp) =
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, "get_worker_trace").await?;
+    let st = db.exploration(target_exp);
+    let step_ids = parse_id_list(input.get("step_ids"));
+    let q = s_of(input, "q");
+    if q.len() > MAX_TRACE_QUERY_BYTES {
+        return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+    }
+    let limit = clamp_tool_limit(
+        input.get("limit").and_then(Value::as_i64).unwrap_or(50),
+        50,
+    ) as i64;
+    if !step_ids.is_empty() {
+        let capped: Vec<i64> = step_ids.into_iter().take(5).collect();
+        let acts = st
+            .activity_by_ids_with_sources(&capped)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?;
+        let steps: Vec<Value> = acts
+            .into_iter()
+            .filter(|a| a.node_id == Some(id))
+            .map(|a| {
+                json!({
+                    "step_id": a.id,
+                    "kind": a.kind,
+                    "worker": a.worker,
+                    "is_error": a.is_error,
+                    "detail": a.detail,
+                })
+            })
+            .collect();
+        return tool_json(&json!({ "intent_id": id, "steps": steps }));
+    }
+    let acts = if q.is_empty() {
+        st.activity_trace_with_sources(id, limit)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?
+    } else {
+        st.activity_trace_search_with_sources(id, &q, limit)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?
+    };
+    let steps: Vec<Value> = acts
+        .into_iter()
+        .map(|a| {
+            let first = a.summary.lines().next().unwrap_or("");
+            json!({
+                "step_id": a.id,
+                "kind": a.kind,
+                "worker": a.worker,
+                "is_error": a.is_error,
+                "summary": trunc_output(first, 200),
+            })
+        })
+        .collect();
+    tool_json(&json!({ "intent_id": id, "steps": steps }))
+}
+
+pub(crate) async fn run_list_worker_traces(
+    db: &DB,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    input: &Value,
+) -> Result<String, String> {
+    let (_, target_exp) =
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, "list_worker_traces")
+            .await?;
+    let limit = clamp_tool_limit(
+        input.get("limit").and_then(Value::as_i64).unwrap_or(50),
+        50,
+    );
+    let q = s_of(input, "q").to_ascii_lowercase();
+    if q.len() > MAX_TRACE_QUERY_BYTES {
+        return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+    }
+    let all = db
+        .exploration(target_exp)
+        .list_by_kind_with_sources(KIND_INTENT, 500)
+        .await
+        .map_err(|e| redact_err(e.to_string()))?;
+    let mut works = Vec::new();
+    for n in all {
+        if !matches!(
+            n.state.as_str(),
+            "running" | "done" | "exhausted" | "blocked" | "stopped"
+        ) {
+            continue;
+        }
+        let summary = s_of(&n.payload, "summary");
+        if !q.is_empty() && !summary.to_ascii_lowercase().contains(&q) {
+            continue;
+        }
+        works.push(json!({
+            "intent_id": n.id,
+            "summary": summary,
+            "state": n.state,
+        }));
+        if works.len() >= limit {
+            break;
+        }
+    }
+    tool_json(&json!({ "works": works }))
+}
+
+pub(crate) async fn run_search_worker_traces(
+    db: &DB,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    default_intent_id: i64,
+    input: &Value,
+    tool: &str,
+) -> Result<String, String> {
+    let (_, target_exp) =
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, tool).await?;
+    let q = s_of(input, "q");
+    if q.is_empty() {
+        return Err("q is required".into());
+    }
+    if q.len() > MAX_TRACE_QUERY_BYTES {
+        return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+    }
+    let limit = clamp_tool_limit(
+        input.get("limit").and_then(Value::as_i64).unwrap_or(100),
+        100,
+    ) as i64;
+    let acts = db
+        .exploration(target_exp)
+        .activity_trace_search_all_with_sources(default_intent_id, &q, limit)
+        .await
+        .map_err(|e| redact_err(e.to_string()))?;
+    let hits: Vec<Value> = acts
+        .into_iter()
+        .map(|a| {
+            let first = a.summary.lines().next().unwrap_or("");
+            json!({
+                "intent_id": a.node_id.unwrap_or(0),
+                "step_id": a.id,
+                "worker": a.worker,
+                "kind": a.kind,
+                "is_error": a.is_error,
+                "summary": trunc_output(first, 200),
+            })
+        })
+        .collect();
+    tool_json(&json!({ "query": q, "hits": hits }))
+}
+
 pub(crate) fn trace_and_knowledge_tools(
     c: &ToolCtx,
     include_digest: bool,
@@ -1891,6 +2202,208 @@ pub(crate) fn steer_work_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
     })
 }
 
+pub(crate) async fn run_add_hint(
+    db: &DB,
+    runtime: Option<&Arc<crate::task_runtime::TaskRuntime>>,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    worker: &str,
+    input: &Value,
+    require_task_id_param: bool,
+    tool: &str,
+) -> Result<String, String> {
+    let (task_id, exp_id) = if require_task_id_param {
+        let task = resolve_task_scope(db, caller_task_id, input, tool).await?;
+        if task.exploration_id <= 0 {
+            return Err(format!("task {} has no exploration graph", task.id));
+        }
+        (task.id, task.exploration_id)
+    } else {
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, tool).await?
+    };
+    let batch_arr = input.get("hints").and_then(Value::as_array).cloned();
+    let is_batch = batch_arr.as_ref().is_some_and(|a| !a.is_empty());
+    let items = match batch_arr {
+        Some(a) if !a.is_empty() => a,
+        _ => vec![input.clone()],
+    };
+    if items.len() > MAX_BATCH_CONTROL_ITEMS {
+        return Err(format!("hints batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"));
+    }
+    let st = db.exploration(exp_id);
+    let mut ids = Vec::with_capacity(items.len());
+    let mut errs = Map::new();
+    let mut texts = Vec::new();
+    for (i, raw) in items.iter().enumerate() {
+        let text = raw.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            ids.push(0);
+            errs.insert(i.to_string(), json!("text must not be empty"));
+            continue;
+        }
+        let anchors = parse_id_list(raw.get("asset_ids"));
+        if anchors.len() > MAX_LIST_ASSETS_IDS {
+            ids.push(0);
+            errs.insert(
+                i.to_string(),
+                json!(format!("asset_ids must contain at most {MAX_LIST_ASSETS_IDS} entries")),
+            );
+            continue;
+        }
+        let mut payload = json!({ "text": text });
+        if let Some(refs) = raw.get("traffic_refs").filter(|v| v.is_array()) {
+            payload["traffic_refs"] = refs.clone();
+        } else if !is_batch && let Some(refs) = input.get("traffic_refs").filter(|v| v.is_array()) {
+            payload["traffic_refs"] = refs.clone();
+        }
+        let nid = st
+            .add_node(KIND_HINT, &payload, 0, "active", worker, &anchors)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?;
+        ids.push(nid);
+        texts.push(text.to_string());
+    }
+    if !texts.is_empty() && task_id > 0 && let Some(rt) = runtime {
+        rt.handle(task_id).notify_hint(worker, &texts);
+    }
+    if !is_batch {
+        if let Some(err) = errs.get("0").and_then(Value::as_str) {
+            return Err(err.to_string());
+        }
+        return Ok(format!("hint added: {}", ids[0]));
+    }
+    let mut obj = Map::new();
+    obj.insert("ids".into(), json!(ids));
+    if !errs.is_empty() {
+        obj.insert("errors".into(), Value::Object(errs));
+    }
+    tool_json(&Value::Object(obj))
+}
+
+pub(crate) async fn run_set_goals(
+    db: &DB,
+    runtime: Option<&Arc<crate::task_runtime::TaskRuntime>>,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    worker: &str,
+    input: &Value,
+) -> Result<String, String> {
+    let (task_id, exp_id) =
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, "set_goals").await?;
+    let batch_arr = input.get("goals").and_then(Value::as_array).cloned();
+    let is_batch = batch_arr.as_ref().is_some_and(|a| !a.is_empty());
+    let items = match batch_arr {
+        Some(a) if !a.is_empty() => a,
+        _ => vec![input.clone()],
+    };
+    if items.len() > MAX_BATCH_CONTROL_ITEMS {
+        return Err(format!("goals batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"));
+    }
+    let origin = if worker.is_empty() { "system" } else { worker };
+    let st = db.exploration(exp_id);
+    let mut ids = Vec::with_capacity(items.len());
+    let mut errs = Map::new();
+    let mut texts = Vec::new();
+    for (i, raw) in items.iter().enumerate() {
+        let text = raw.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            ids.push(0);
+            errs.insert(i.to_string(), json!("text must not be empty"));
+            continue;
+        }
+        let vc = raw.get("vulnclass").and_then(Value::as_str).unwrap_or("").trim();
+        let mut p = Map::new();
+        p.insert("text".into(), json!(text));
+        if !vc.is_empty() {
+            p.insert("vulnclass".into(), json!(vc));
+        }
+        let nid = st
+            .add_goal(&Value::Object(p), origin)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?;
+        ids.push(nid);
+        texts.push(text.to_string());
+    }
+    if !texts.is_empty() && task_id > 0 && let Some(rt) = runtime {
+        rt.handle(task_id).notify_goal(&texts);
+    }
+    if !is_batch {
+        if let Some(err) = errs.get("0").and_then(Value::as_str) {
+            return Err(err.to_string());
+        }
+        return Ok(format!("goal added: {}", ids[0]));
+    }
+    let mut obj = Map::new();
+    obj.insert("ids".into(), json!(ids));
+    if !errs.is_empty() {
+        obj.insert("errors".into(), Value::Object(errs));
+    }
+    tool_json(&Value::Object(obj))
+}
+
+pub(crate) async fn run_set_constraints(
+    db: &DB,
+    caller_task_id: i64,
+    default_exp_id: i64,
+    worker: &str,
+    input: &Value,
+) -> Result<String, String> {
+    let (_, exp_id) =
+        resolve_exp_for_call(db, caller_task_id, default_exp_id, input, "set_constraints").await?;
+    let batch_arr = input.get("constraints").and_then(Value::as_array).cloned();
+    let is_batch = batch_arr.as_ref().is_some_and(|a| !a.is_empty());
+    let items = match batch_arr {
+        Some(a) if !a.is_empty() => a,
+        _ => vec![input.clone()],
+    };
+    if items.len() > MAX_BATCH_CONTROL_ITEMS {
+        return Err(format!(
+            "constraints batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"
+        ));
+    }
+    let origin = if worker.is_empty() { "system" } else { worker };
+    let st = db.exploration(exp_id);
+    let mut ids = Vec::with_capacity(items.len());
+    let mut errs = Map::new();
+    for (i, raw) in items.iter().enumerate() {
+        let text = raw.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            ids.push(0);
+            errs.insert(i.to_string(), json!("text must not be empty"));
+            continue;
+        }
+        let kind_raw = raw
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let kind = if kind_raw.is_empty() { "deny" } else { kind_raw.as_str() };
+        if !matches!(kind, "allow" | "deny") {
+            ids.push(0);
+            errs.insert(i.to_string(), json!("type must be allow or deny"));
+            continue;
+        }
+        let cid = st
+            .add_constraint(kind, text, origin)
+            .await
+            .map_err(|e| redact_err(e.to_string()))?;
+        ids.push(cid);
+    }
+    if !is_batch {
+        if let Some(err) = errs.get("0").and_then(Value::as_str) {
+            return Err(err.to_string());
+        }
+        return Ok(format!("constraint added: {}", ids[0]));
+    }
+    let mut obj = Map::new();
+    obj.insert("ids".into(), json!(ids));
+    if !errs.is_empty() {
+        obj.insert("errors".into(), Value::Object(errs));
+    }
+    tool_json(&Value::Object(obj))
+}
+
 pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     let mut out = Vec::new();
     out.push(steer_work_tool(c));
@@ -2531,6 +3044,1166 @@ where
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// Traffic capture read tools (`traffic_search`, `traffic_get`, `traffic_blob`,
+// `traffic_messages`)
+// ---------------------------------------------------------------------------
+
+fn require_traffic<'a>(tr: Option<&'a Arc<ApexTraffic>>) -> Result<&'a Arc<ApexTraffic>, String> {
+    tr.ok_or_else(|| "traffic capture store is disabled or unavailable".to_string())
+}
+
+fn normalize_traffic_host(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |value: &str| {
+        let v = value.trim();
+        if !v.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(v)) {
+            out.push(v.to_string());
+        }
+    };
+    push(trimmed);
+    if trimmed.is_empty() {
+        return out;
+    }
+    let parsed = url::Url::parse(trimmed).or_else(|_| url::Url::parse(&format!("http://{trimmed}")));
+    if let Ok(u) = parsed
+        && let Some(h) = u.host_str()
+    {
+        push(h);
+        if let Some(port) = u.port() {
+            if h.contains(':') {
+                push(&format!("[{h}]:{port}"));
+            } else {
+                push(&format!("{h}:{port}"));
+            }
+        }
+    }
+    out
+}
+
+fn format_body_preview(
+    content_type: &str,
+    raw: &[u8],
+    offset: usize,
+    max_len: usize,
+) -> (Value, bool) {
+    if raw.is_empty() || offset >= raw.len() {
+        return (json!(""), false);
+    }
+    let end = offset.saturating_add(max_len).min(raw.len());
+    let truncated = end < raw.len();
+    let slice = &raw[offset..end];
+    if apex_traffic::store::is_binary_body(content_type, slice) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(slice);
+        return (json!({ "encoding": "base64", "data": encoded }), truncated);
+    }
+    (json!(String::from_utf8_lossy(slice).into_owned()), truncated)
+}
+
+pub(crate) async fn run_traffic_search(
+    tr: Option<&Arc<ApexTraffic>>,
+    input: &Value,
+) -> Result<String, String> {
+    let tr = require_traffic(tr)?.clone();
+    let raw_host = s_of(input, "host");
+    if raw_host.is_empty() {
+        return Err("host is required".into());
+    }
+    let host_candidates = normalize_traffic_host(&raw_host);
+    let method = s_of(input, "method");
+    let status = s_of(input, "status");
+    let mut url_substr = s_of(input, "url_substr");
+    if url_substr.is_empty() {
+        url_substr = s_of(input, "path");
+    }
+    let mut body_contains = s_of(input, "body_contains");
+    if body_contains.is_empty() {
+        body_contains = s_of(input, "q");
+    }
+    let rewritten_only = input
+        .get("rewritten_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let page0 = input.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let per_page = input
+        .get("per_page")
+        .or_else(|| input.get("limit"))
+        .and_then(Value::as_u64)
+        .unwrap_or(3)
+        .clamp(1, 10) as usize;
+
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<apex_traffic::ExchangeSummary>, i64)> {
+        let build_opts = |host: String, page: usize, per_page: usize| FilterOptions {
+            host,
+            method: method.clone(),
+            status: status.clone(),
+            url_substr: url_substr.clone(),
+            body_contains: body_contains.clone(),
+            rewritten_only,
+            page,
+            per_page,
+        };
+        let fetch = |host: &str| -> anyhow::Result<(Vec<apex_traffic::ExchangeSummary>, i64)> {
+            if status.is_empty() {
+                return tr.filter(&build_opts(host.to_string(), page0 + 1, per_page));
+            }
+            let (all, _) = tr.filter(&build_opts(host.to_string(), 1, 500))?;
+            let filtered: Vec<_> = all
+                .into_iter()
+                .filter(|e| crate::handlers::traffic::matches_status_filter(e.status, &status))
+                .collect();
+            let total = filtered.len() as i64;
+            let start = page0.saturating_mul(per_page).min(filtered.len());
+            let end = start.saturating_add(per_page).min(filtered.len());
+            Ok((filtered[start..end].to_vec(), total))
+        };
+        let mut rows = Vec::new();
+        let mut total = 0i64;
+        for host in &host_candidates {
+            let (r, t) = fetch(host)?;
+            rows = r;
+            total = t;
+            if total > 0 {
+                break;
+            }
+        }
+        Ok((rows, total))
+    })
+    .await
+    .map_err(|e| format!("traffic_search join error: {e}"))?
+    .map_err(|e| e.to_string())?;
+
+    let (items, total) = res;
+    let exchanges: Vec<Value> = items
+        .into_iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "ts": e.ts,
+                "host": e.host,
+                "method": e.method,
+                "url_template": e.url_template,
+                "url": e.url,
+                "status": e.status,
+                "content_type": e.content_type,
+                "req_len": e.req_len,
+                "resp_len": e.resp_len,
+            })
+        })
+        .collect();
+    tool_json(&json!({
+        "total": total,
+        "page": page0,
+        "per_page": per_page,
+        "exchanges": exchanges,
+    }))
+}
+
+pub(crate) async fn run_traffic_get(
+    tr: Option<&Arc<ApexTraffic>>,
+    input: &Value,
+) -> Result<String, String> {
+    let tr = require_traffic(tr)?.clone();
+    let id = s_of(input, "id");
+    if id.is_empty() {
+        return Err("id is required".into());
+    }
+    let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let length = input
+        .get("length")
+        .and_then(Value::as_u64)
+        .unwrap_or(8192)
+        .clamp(1, 32_768) as usize;
+    let id_owned = id.clone();
+    let detail = tokio::task::spawn_blocking(move || tr.detail(&id_owned))
+        .await
+        .map_err(|e| format!("traffic_get join error: {e}"))?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("traffic record {id} not found"))?;
+    let (req_body, req_truncated) =
+        format_body_preview("", &detail.req_body, offset, length);
+    let (resp_body, resp_truncated) =
+        format_body_preview(&detail.summary.content_type, &detail.resp_body, offset, length);
+    tool_json(&json!({
+        "id": detail.summary.id,
+        "summary": detail.summary,
+        "req_head": detail.req_head,
+        "req_body": req_body,
+        "req_truncated": req_truncated,
+        "req_blob": detail.req_blob,
+        "resp_head": detail.resp_head,
+        "resp_body": resp_body,
+        "resp_truncated": resp_truncated,
+        "resp_blob": detail.resp_blob,
+        "rewritten": detail.rewritten,
+        "rewrite_rule_ids": detail.rewrite_rule_ids,
+    }))
+}
+
+pub(crate) async fn run_traffic_blob(
+    tr: Option<&Arc<ApexTraffic>>,
+    input: &Value,
+) -> Result<String, String> {
+    let tr = require_traffic(tr)?.clone();
+    let hash = s_of(input, "hash");
+    if !apex_traffic::store::is_valid_blob_hash(&hash) {
+        return Err("invalid blob hash".into());
+    }
+    let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let length = input
+        .get("length")
+        .and_then(Value::as_u64)
+        .unwrap_or(apex_traffic::store::MAX_BLOB_READ as u64)
+        .clamp(1, apex_traffic::store::MAX_BLOB_READ as u64) as usize;
+    let hash_owned = hash.clone();
+    let (bytes, total) = tokio::task::spawn_blocking(move || {
+        tr.read_blob_range(&hash_owned, offset, length)
+    })
+    .await
+    .map_err(|e| format!("traffic_blob join error: {e}"))?
+    .map_err(|e| e.to_string())?;
+    let is_binary = apex_traffic::store::is_binary_body("", &bytes);
+    let mut out = json!({
+        "hash": hash,
+        "offset": offset,
+        "length": bytes.len(),
+        "total": total,
+        "is_binary": is_binary,
+    });
+    if is_binary {
+        out["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
+    } else {
+        out["text"] = json!(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    tool_json(&out)
+}
+
+pub(crate) async fn run_traffic_messages(
+    tr: Option<&Arc<ApexTraffic>>,
+    input: &Value,
+) -> Result<String, String> {
+    let tr = require_traffic(tr)?.clone();
+    let mut exchange_id = s_of(input, "exchange_id");
+    if exchange_id.is_empty() {
+        exchange_id = s_of(input, "id");
+    }
+    if exchange_id.is_empty() {
+        return Err("exchange_id is required".into());
+    }
+    let direction = s_of(input, "direction").to_ascii_lowercase();
+    if !matches!(direction.as_str(), "" | "c2s" | "s2c") {
+        return Err("direction must be empty, c2s, or s2c".into());
+    }
+    let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = input
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+    let ex_owned = exchange_id.clone();
+    let all = tokio::task::spawn_blocking(move || tr.stream_messages(&ex_owned))
+        .await
+        .map_err(|e| format!("traffic_messages join error: {e}"))?
+        .map_err(|e| e.to_string())?;
+    let filtered: Vec<_> = all
+        .into_iter()
+        .filter(|m| {
+            direction.is_empty()
+                || m.direction.eq_ignore_ascii_case(&direction)
+                || m.direction == apex_traffic::stream::STREAM_DIR_META
+        })
+        .collect();
+    let total = filtered.len();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let items: Vec<Value> = filtered[start..end]
+        .iter()
+        .map(|m| {
+            let (payload, _) = format_body_preview("", &m.payload, 0, 8192);
+            json!({
+                "seq": m.seq,
+                "ts": m.ts,
+                "direction": m.direction,
+                "kind": m.kind,
+                "event": m.event,
+                "event_id": m.event_id,
+                "retry": m.retry,
+                "size": m.size,
+                "truncated": m.truncated,
+                "payload_blob": m.payload_blob,
+                "payload": payload,
+            })
+        })
+        .collect();
+    tool_json(&json!({
+        "exchange_id": exchange_id,
+        "total": total,
+        "offset": start,
+        "items": items,
+    }))
+}
+
+pub(crate) fn traffic_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    let mut out = Vec::new();
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("traffic_search"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                run_traffic_search(c.env.evidence.traffic.as_ref(), &input).await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("traffic_get"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                run_traffic_get(c.env.evidence.traffic.as_ref(), &input).await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("traffic_blob"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                run_traffic_blob(c.env.evidence.traffic.as_ref(), &input).await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("traffic_messages"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                run_traffic_messages(c.env.evidence.traffic.as_ref(), &input).await
+            })
+        }));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Cross-task orchestration & platform management helpers (`auto`, `reporter`)
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn run_spawn_task(
+    db: &DB,
+    runtime: Option<&Arc<crate::task_runtime::TaskRuntime>>,
+    input: &Value,
+) -> Result<String, String> {
+    let description = s_of(input, "description");
+    let goal = s_of(input, "goal");
+    if description.is_empty() {
+        return Err("description is required".into());
+    }
+    crate::goal_gate::goal_gate_check(&goal)?;
+    let rt = runtime.ok_or_else(|| "task runtime is unavailable".to_string())?;
+    let mut llm_profile_ids = Vec::new();
+    let pid = crate::orchestration::parse_profile_id(input.get("llm_profile_id"));
+    if pid > 0 {
+        llm_profile_ids.push(pid);
+    }
+    let source_task_ids: Vec<i64> = input
+        .get("source_task_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| crate::orchestration::parse_profile_id(Some(v)))
+                .filter(|&id| id > 0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let company_ids = parse_id_list(input.get("company_ids"));
+    let timeout_seconds = input
+        .get("timeout_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as i32;
+    let plan_heartbeat_seconds = input
+        .get("plan_heartbeat_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as i32;
+    let seed_first_intent = input
+        .get("seed_first_intent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let parent_ref = crate::orchestration::parse_profile_id(input.get("parent_ref"));
+
+    let opts = apex_db::tasks::TaskCreateOptions {
+        source_task_ids,
+        company_ids,
+        llm_profile_ids,
+        timeout_seconds,
+        plan_heartbeat_seconds,
+        ..Default::default()
+    };
+    let task = db
+        .create_task_with_options(&description, &goal, opts)
+        .await
+        .map_err(|e| e.to_string())?;
+    if parent_ref > 0 {
+        db.set_parent_ref(task.id, &parent_ref.to_string())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if seed_first_intent && task.exploration_id > 0 {
+        let summary = format!("Initial exploration toward goal: {goal}");
+        let mut payload = Map::new();
+        payload.insert("summary".into(), json!(summary));
+        payload.insert("priority".into(), json!(8));
+        let _ = db
+            .exploration(task.exploration_id)
+            .add_intent(&payload, 8, &[], "auto")
+            .await;
+    }
+    rt.admit_new_task(task.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = json!({
+        "task_id": task.id.to_string(),
+        "description": task.description,
+        "goal": task.goal,
+        "status": task.status,
+        "seed_first_intent": seed_first_intent,
+    });
+    if parent_ref > 0 {
+        out["parent_ref"] = json!(parent_ref.to_string());
+    }
+    tool_json(&out)
+}
+
+pub(crate) async fn run_pause_task_with_server(
+    srv: &crate::Server,
+    input: &Value,
+) -> Result<String, String> {
+    let task_id = crate::orchestration::parse_profile_id(input.get("task_id"));
+    if task_id <= 0 {
+        return Err("task_id is required".into());
+    }
+    let res = crate::task_control::apply_task_control(srv, task_id, "pause")
+        .await
+        .map_err(|e| e.message)?;
+    tool_json(&json!({
+        "task_id": res.id,
+        "paused": res.paused,
+        "queued": res.queued,
+        "status": res.status,
+    }))
+}
+
+pub(crate) async fn run_pause_task_with_runtime(
+    db: &DB,
+    runtime: Option<&Arc<crate::task_runtime::TaskRuntime>>,
+    input: &Value,
+) -> Result<String, String> {
+    let task_id = crate::orchestration::parse_profile_id(input.get("task_id"));
+    if task_id <= 0 {
+        return Err("task_id is required".into());
+    }
+    let rt = runtime.ok_or_else(|| "task runtime is unavailable".to_string())?;
+    let task = db
+        .get_task(task_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("task {task_id} not found"))?;
+    if apex_db::tasks::is_terminal(&task.status) {
+        return Err("cannot pause a task in a terminal state".into());
+    }
+    if task.paused {
+        return Err("task is already paused".into());
+    }
+    rt.engine
+        .pause(task_id, apex_agent::cancelcause::abort_paused_by_user());
+    db.set_paused(task_id, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    tool_json(&json!({
+        "task_id": task_id.to_string(),
+        "paused": true,
+        "status": task.status,
+    }))
+}
+
+pub(crate) async fn run_update_finding_report_with_server(
+    srv: &crate::Server,
+    ctx: &apex_agent::ctx::AgentContext,
+    input: &Value,
+) -> Result<String, String> {
+    let node_id = parse_id(input.get("finding_id"));
+    if node_id <= 0 {
+        return Err("finding_id is required".into());
+    }
+    let report = s_of(input, "report");
+    if report.is_empty() {
+        return Err("report is required".into());
+    }
+    let evidence_version = input.get("evidence_version").and_then(Value::as_i64);
+    let poe_level = input
+        .get("poe_level")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
+    if let Some(poe) = poe_level
+        && !(0..=4).contains(&poe)
+    {
+        return Err("poe_level must be between 0 and 4".into());
+    }
+    let quotes: Vec<String> = input
+        .get("evidence_quotes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let db = srv.db();
+    let fid = db
+        .finding_id_by_node_id(node_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if fid <= 0 {
+        return Err(format!("finding node {node_id} not found"));
+    }
+    let finding = db
+        .get_finding(fid)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("finding {fid} not found"))?;
+    crate::finding_workflow::finding_report_writable_by_caller(srv, ctx, &finding)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let updated = db
+        .set_finding_report_version_by_node_id(node_id, &report, evidence_version)
+        .await
+        .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err(format!("finding node {node_id} not found"));
+    }
+    let mut out = json!({
+        "ok": true,
+        "finding_id": fid,
+        "node_id": node_id,
+    });
+    if poe_level.is_some() || !quotes.is_empty() {
+        let poe = poe_level.unwrap_or(0);
+        let (vstatus, vnote) =
+            crate::finding_verification::assess_finding_verification(srv, fid, poe, &quotes).await;
+        db.set_finding_verification(fid, &vstatus, poe, &vnote)
+            .await
+            .map_err(|e| e.to_string())?;
+        out["verification_status"] = json!(vstatus);
+        if !vnote.is_empty() {
+            out["verification_note"] = json!(vnote);
+        }
+    }
+    tool_json(&out)
+}
+
+pub(crate) async fn run_update_finding_report_with_db(
+    db: &DB,
+    caller_task_id: i64,
+    input: &Value,
+) -> Result<String, String> {
+    let node_id = parse_id(input.get("finding_id"));
+    if node_id <= 0 {
+        return Err("finding_id is required".into());
+    }
+    let report = s_of(input, "report");
+    if report.is_empty() {
+        return Err("report is required".into());
+    }
+    let evidence_version = input.get("evidence_version").and_then(Value::as_i64);
+    let fid = db
+        .finding_id_by_node_id(node_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if fid <= 0 {
+        return Err(format!("finding node {node_id} not found"));
+    }
+    let finding = db
+        .get_finding(fid)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("finding {fid} not found"))?;
+    let caller_ids = if caller_task_id > 0 {
+        vec![caller_task_id]
+    } else {
+        Vec::new()
+    };
+    let mut tasks = Vec::new();
+    for &id in &caller_ids {
+        tasks.push((id, db.get_task(id).await.ok().flatten()));
+    }
+    crate::finding_workflow::check_report_writable(&caller_ids, finding.id, finding.task_id, |id| {
+        tasks
+            .iter()
+            .find(|(tid, _)| *tid == id)
+            .and_then(|(_, t)| t.clone())
+    })
+    .map_err(|e| e.to_string())?;
+
+    let updated = db
+        .set_finding_report_version_by_node_id(node_id, &report, evidence_version)
+        .await
+        .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err(format!("finding node {node_id} not found"));
+    }
+    tool_json(&json!({
+        "ok": true,
+        "finding_id": fid,
+        "node_id": node_id,
+    }))
+}
+
+pub(crate) async fn run_delete_assets_by_host(db: &DB, input: &Value) -> Result<String, String> {
+    let host = s_of(input, "host");
+    if host.is_empty() {
+        return Err("host is required".into());
+    }
+    let counts = db
+        .assets()
+        .delete_by_host(&host)
+        .await
+        .map_err(|e| e.to_string())?;
+    let deleted: i64 = counts.values().sum();
+    tool_json(&json!({
+        "host": host,
+        "deleted": deleted,
+        "breakdown": counts,
+    }))
+}
+
+pub(crate) async fn run_create_or_update_custom_tool(
+    db: &DB,
+    input: &Value,
+    is_update: bool,
+) -> Result<String, String> {
+    let key = s_of(input, "key");
+    if !crate::customtool::is_valid_tool_key(&key) {
+        return Err(
+            "key must start with a lowercase letter and contain only lowercase letters/digits/underscores"
+                .into(),
+        );
+    }
+    let kind = s_of(input, "kind");
+    if !crate::customtool::is_valid_tool_kind(&kind) {
+        return Err("kind must be command / script / http / shell".into());
+    }
+    let schema = input
+        .get("schema")
+        .cloned()
+        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+    if kind == "http" && !crate::customtool::has_schema_props(&schema) {
+        return Err("http tools must provide a parameter JSON Schema".into());
+    }
+    let description = s_of(input, "description");
+    let agents: Vec<String> = input
+        .get("agents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["worker".to_string()]);
+    let enabled = input
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let deferred = input
+        .get("deferred")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw_exec = input.get("exec").cloned().unwrap_or_else(|| json!({}));
+
+    if is_update {
+        let existing = db
+            .get_tool(&key)
+            .await
+            .map_err(|e| e.to_string())?
+            .filter(|t| !t.system)
+            .ok_or_else(|| "only existing custom tools can be edited".to_string())?;
+        let exec = crate::customtool::unmask_tool_exec(
+            &existing.kind,
+            Some(&existing.exec),
+            &kind,
+            &raw_exec,
+        )?;
+        let tool = apex_db::tools::Tool {
+            key: key.clone(),
+            system: false,
+            description,
+            schema,
+            agents,
+            enabled,
+            kind,
+            exec,
+            deferred,
+            calls: 0,
+        };
+        db.update_custom_tool(&tool)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        if matches!(db.get_tool(&key).await, Ok(Some(_))) {
+            return Err("this key already exists (built-in or custom tool)".into());
+        }
+        let exec = crate::customtool::unmask_tool_exec("", None, &kind, &raw_exec)?;
+        let tool = apex_db::tools::Tool {
+            key: key.clone(),
+            system: false,
+            description,
+            schema,
+            agents,
+            enabled,
+            kind,
+            exec,
+            deferred,
+            calls: 0,
+        };
+        db.create_custom_tool(&tool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tool_json(&json!({ "ok": true, "key": key }))
+}
+
+pub(crate) async fn run_create_or_update_mcp(
+    db: &DB,
+    input: &Value,
+    is_update: bool,
+) -> Result<String, String> {
+    let mut req_id = parse_id(input.get("id"));
+    let name = s_of(input, "name");
+    let existing_list = db.list_mcp().await.map_err(|e| e.to_string())?;
+    let existing = if is_update {
+        let found = if req_id > 0 {
+            existing_list.iter().find(|m| m.id == req_id)
+        } else if !name.is_empty() {
+            existing_list
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(&name))
+        } else {
+            None
+        }
+        .ok_or_else(|| "existing MCP server not found (provide id or name)".to_string())?;
+        req_id = found.id;
+        Some(found.clone())
+    } else {
+        if name.is_empty() {
+            return Err("name is required".into());
+        }
+        if existing_list
+            .iter()
+            .any(|m| m.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(format!("MCP server {name:?} already exists"));
+        }
+        None
+    };
+
+    let final_name = if name.is_empty() {
+        existing.as_ref().map(|m| m.name.clone()).unwrap_or_default()
+    } else {
+        name
+    };
+    let transport = {
+        let t = s_of(input, "transport").to_ascii_lowercase();
+        if t.is_empty() {
+            existing
+                .as_ref()
+                .map(|m| m.transport.clone())
+                .unwrap_or_else(|| "stdio".to_string())
+        } else {
+            t
+        }
+    };
+    if !matches!(transport.as_str(), "stdio" | "http" | "sse") {
+        return Err("transport must be stdio, http, or sse".into());
+    }
+    let command = {
+        let v = s_of(input, "command");
+        if v.is_empty() {
+            existing.as_ref().map(|m| m.command.clone()).unwrap_or_default()
+        } else {
+            v
+        }
+    };
+    let url = {
+        let v = s_of(input, "url");
+        if v.is_empty() {
+            existing.as_ref().map(|m| m.url.clone()).unwrap_or_default()
+        } else {
+            v
+        }
+    };
+    if transport == "stdio" && command.is_empty() {
+        return Err("command is required for stdio MCP server".into());
+    }
+    if matches!(transport.as_str(), "http" | "sse") && url.is_empty() {
+        return Err("url is required for http/sse MCP server".into());
+    }
+
+    let args = input
+        .get("args")
+        .cloned()
+        .or_else(|| existing.as_ref().map(|m| m.args.clone()))
+        .unwrap_or_else(|| json!([]));
+    let env = input
+        .get("env")
+        .cloned()
+        .or_else(|| existing.as_ref().map(|m| m.env.clone()))
+        .unwrap_or_else(|| json!({}));
+    let enabled = input
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| existing.as_ref().map(|m| m.enabled))
+        .unwrap_or(true);
+    let insecure = input
+        .get("insecure")
+        .and_then(Value::as_bool)
+        .or_else(|| existing.as_ref().map(|m| m.insecure))
+        .unwrap_or(false);
+    let timeout_seconds = input
+        .get("timeout_seconds")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .or_else(|| existing.as_ref().map(|m| m.timeout_seconds))
+        .unwrap_or(120);
+
+    let srv_row = apex_db::config::MCPServer {
+        id: req_id,
+        name: final_name.clone(),
+        transport,
+        command,
+        args,
+        env,
+        url,
+        enabled,
+        insecure,
+        timeout_seconds,
+        ..Default::default()
+    };
+    let saved_id = db.save_mcp(&srv_row).await.map_err(|e| e.to_string())?;
+    tool_json(&json!({ "ok": true, "id": saved_id, "name": final_name }))
+}
+
+pub(crate) async fn run_create_or_update_skill(
+    skill_dir: &Path,
+    input: &Value,
+    is_file_update: bool,
+) -> Result<String, String> {
+    let name = s_of(input, "name");
+    crate::agent_skills::validate_skill_name(&name)?;
+    tokio::fs::create_dir_all(skill_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (rel_file, content) = if is_file_update {
+        let mut rel = s_of(input, "file");
+        if rel.is_empty() {
+            rel = s_of(input, "path");
+        }
+        if rel.is_empty() {
+            rel = "SKILL.md".to_string();
+        }
+        let body = input
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "content is required".to_string())?
+            .to_string();
+        (rel, body)
+    } else {
+        let body: crate::handlers::agents::CreateSkillBody =
+            serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
+        let md = crate::handlers::agents::build_create_skill_markdown(&body);
+        if md.trim().is_empty() {
+            return Err("content or instructions/description is required".into());
+        }
+        ("SKILL.md".to_string(), md)
+    };
+    let target = crate::handlers::agents::resolve_confined_skill_path(
+        skill_dir,
+        &name,
+        &rel_file,
+        false,
+    )
+    .map_err(|e| e.message)?;
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&target, content.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    tool_json(&json!({ "ok": true, "name": name, "file": rel_file }))
+}
+
+fn registry_built_or_fallback(
+    c: &ToolCtx,
+    name: &str,
+    fallback: impl FnOnce() -> Arc<dyn CoreTool>,
+) -> Arc<dyn CoreTool> {
+    if let Some(reg) = &c.env.registry {
+        let scope = crate::tool_registry::RunScope {
+            agent_key: c.worker.clone(),
+            task_id: c.task_id,
+            exploration_id: c.exp_id,
+            intent_id: c.intent_id,
+            session_id: String::new(),
+        };
+        if let Some(tool) = reg.build(name, &scope) {
+            return tool;
+        }
+    }
+    fallback()
+}
+
+pub(crate) fn list_task_findings_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("list_task_findings"), move |input| {
+        let c = c.clone();
+        Box::pin(async move { run_list_task_findings(&c.env.db, c.task_id, &input).await })
+    })
+}
+
+pub(crate) fn get_task_node_detail_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("get_task_node_detail"), move |input| {
+        let c = c.clone();
+        Box::pin(async move { run_get_task_node_detail(&c.env.db, c.task_id, &input).await })
+    })
+}
+
+pub(crate) fn search_worker_traces_tool(c: &ToolCtx, name: &str) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    let tool_name = name.to_string();
+    FnTool::build(spec(name), move |input| {
+        let c = c.clone();
+        let tool_name = tool_name.clone();
+        Box::pin(async move {
+            run_search_worker_traces(&c.env.db, c.task_id, c.exp_id, c.intent_id, &input, &tool_name)
+                .await
+        })
+    })
+}
+
+pub(crate) fn list_task_worker_traces_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("list_task_worker_traces"), move |input| {
+        let c = c.clone();
+        Box::pin(async move {
+            run_list_worker_traces(&c.env.db, c.task_id, c.exp_id, &input).await
+        })
+    })
+}
+
+pub(crate) fn get_task_worker_trace_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("get_task_worker_trace"), move |input| {
+        let c = c.clone();
+        Box::pin(async move {
+            run_get_worker_trace(&c.env.db, c.task_id, c.exp_id, &input).await
+        })
+    })
+}
+
+pub(crate) fn update_finding_report_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    let fb = c.clone();
+    registry_built_or_fallback(&c, "update_finding_report", move || {
+        FnTool::build(spec("update_finding_report"), move |input| {
+            let fb = fb.clone();
+            Box::pin(async move {
+                run_update_finding_report_with_db(&fb.env.db, fb.task_id, &input).await
+            })
+        })
+    })
+}
+
+pub(crate) fn auto_orchestration_and_platform_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    let mut out = Vec::new();
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("spawn_task"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                let rt = c.env.runtime.upgrade();
+                run_spawn_task(&c.env.db, rt.as_ref(), &input).await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        let fb = c.clone();
+        out.push(registry_built_or_fallback(&c, "pause_task", move || {
+            FnTool::build(spec("pause_task"), move |input| {
+                let fb = fb.clone();
+                Box::pin(async move {
+                    let rt = fb.env.runtime.upgrade();
+                    run_pause_task_with_runtime(&fb.env.db, rt.as_ref(), &input).await
+                })
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("add_hint"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                let rt = c.env.runtime.upgrade();
+                run_add_hint(
+                    &c.env.db,
+                    rt.as_ref(),
+                    c.task_id,
+                    c.exp_id,
+                    &c.worker,
+                    &input,
+                    true,
+                    "add_hint",
+                )
+                .await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("add_task_hint"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                let rt = c.env.runtime.upgrade();
+                run_add_hint(
+                    &c.env.db,
+                    rt.as_ref(),
+                    c.task_id,
+                    c.exp_id,
+                    &c.worker,
+                    &input,
+                    true,
+                    "add_task_hint",
+                )
+                .await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("set_goals"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                let rt = c.env.runtime.upgrade();
+                run_set_goals(&c.env.db, rt.as_ref(), c.task_id, c.exp_id, &c.worker, &input)
+                    .await
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("set_constraints"), move |input| {
+            let c = c.clone();
+            Box::pin(async move {
+                run_set_constraints(&c.env.db, c.task_id, c.exp_id, &c.worker, &input).await
+            })
+        }));
+    }
+    out.push(insert_assets_tool(c));
+    out.push(get_task_node_detail_tool(c));
+    out.push(list_task_worker_traces_tool(c));
+    out.push(get_task_worker_trace_tool(c));
+    out.push(search_worker_traces_tool(c, "search_task_worker_traces"));
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("delete_assets_by_host"), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_delete_assets_by_host(&c.env.db, &input).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("create_custom_tool"), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_create_or_update_custom_tool(&c.env.db, &input, false).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("update_custom_tool"), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_create_or_update_custom_tool(&c.env.db, &input, true).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("create_mcp"), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_create_or_update_mcp(&c.env.db, &input, false).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        out.push(FnTool::build(spec("update_mcp"), move |input| {
+            let c = c.clone();
+            Box::pin(async move { run_create_or_update_mcp(&c.env.db, &input, true).await })
+        }));
+    }
+    {
+        let c = c.clone();
+        let fb = c.clone();
+        out.push(registry_built_or_fallback(&c, "create_skill", move || {
+            FnTool::build(spec("create_skill"), move |input| {
+                let fb = fb.clone();
+                Box::pin(async move {
+                    let dir = fb
+                        .env
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.skill_dir())
+                        .unwrap_or_else(|| fb.env.data_dir.join("skills"));
+                    run_create_or_update_skill(&dir, &input, false).await
+                })
+            })
+        }));
+    }
+    {
+        let c = c.clone();
+        let fb = c.clone();
+        out.push(registry_built_or_fallback(&c, "update_skill_file", move || {
+            FnTool::build(spec("update_skill_file"), move |input| {
+                let fb = fb.clone();
+                Box::pin(async move {
+                    let dir = fb
+                        .env
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.skill_dir())
+                        .unwrap_or_else(|| fb.env.data_dir.join("skills"));
+                    run_create_or_update_skill(&dir, &input, true).await
+                })
+            })
+        }));
+    }
+    out
+}
+
+pub(crate) fn reporter_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    let mut out = traffic_tools(c);
+    out.push(get_task_node_detail_tool(c));
+    out.push(list_task_worker_traces_tool(c));
+    out.push(get_task_worker_trace_tool(c));
+    out.push(search_worker_traces_tool(c, "search_task_worker_traces"));
+    out.push(update_finding_report_tool(c));
+    out
 
 #[cfg(test)]
 mod tests {

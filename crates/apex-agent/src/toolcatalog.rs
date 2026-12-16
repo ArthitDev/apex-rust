@@ -84,19 +84,12 @@ pub fn builtin_tools_by_agent() -> HashMap<String, Vec<Arc<dyn ApexCoreTool>>> {
             ts.set_constraints(),
         ],
     );
-    m.insert(
-        "pentest".to_string(),
-        vec![
-            ts.list_assets(),
-            ts.insert_assets(),
-            ts.add_finding(),
-            ts.list_findings(),
-            ts.list_companies(),
-            ts.save_task_credential(),
-            ts.list_task_credentials(),
-            ts.todo_write(),
-        ],
-    );
+    m.insert("pentest".to_string(), {
+        let mut tools = ts.worker_tools();
+        tools.push(ts.list_companies());
+        tools.push(ts.todo_write());
+        tools
+    });
     m
 }
 

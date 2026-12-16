@@ -256,6 +256,9 @@ pub fn descriptor(name: &str) -> Option<(String, String, Value)> {
             }
             return crate::tool_registry::orchestration_descriptors()
                 .into_iter()
+                .chain(crate::tool_registry::traffic_tool_descriptors())
+                .chain(crate::tool_registry::platform_and_trace_alias_descriptors())
+                .chain(crate::tool_registry::extended_agent_tool_descriptors())
                 .find(|d| d.name == name)
                 .map(|d| (d.name.to_string(), d.description, d.schema));
         }
@@ -1659,38 +1662,7 @@ fn orchestration_readonly_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             })
         }));
     }
-    {
-        let c = c.clone();
-        out.push(FnTool::build(spec("list_task_findings"), move |input| {
-            let c = c.clone();
-            Box::pin(async move {
-                let task_id = crate::orchestration::parse_profile_id(input.get("task_id"));
-                if task_id <= 0 {
-                    return Err("task_id is required".into());
-                }
-                let task = c
-                    .env
-                    .db
-                    .get_task(task_id)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("task {task_id} not found"))?;
-                if task.exploration_id <= 0 {
-                    return Ok("[]".into());
-                }
-                let findings = c
-                    .env
-                    .db
-                    .exploration(task.exploration_id)
-                    .list_by_kind(KIND_FINDING, 500)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok(pretty(&Value::Array(
-                    findings.iter().map(compact_node).collect(),
-                )))
-            })
-        }));
-    }
+    out.push(crate::agent_tools_extra::list_task_findings_tool(c));
     {
         let c = c.clone();
         out.push(FnTool::build(spec("get_task_graph"), move |input| {
@@ -1733,6 +1705,7 @@ pub fn role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, true, true, true,
             ));
+            tools.push(crate::agent_tools_extra::list_task_findings_tool(c));
             tools.extend(crate::agent_tools_extra::planner_extra_tools(c));
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
@@ -1749,6 +1722,8 @@ pub fn role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, false, false, false,
             ));
+            tools.push(crate::agent_tools_extra::list_task_findings_tool(c));
+            tools.extend(crate::agent_tools_extra::traffic_tools(c));
             tools.extend(crate::agent_tools_extra::ingest_tools(c));
             tools.extend(crate::agent_tools_extra::ghidra_tools(c));
             tools.push(crate::agent_tools_extra::ask_operator_tool(c));
@@ -1767,6 +1742,7 @@ pub fn role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, true, true, true,
             ));
+            tools.push(crate::agent_tools_extra::list_task_findings_tool(c));
             tools.extend(crate::agent_tools_extra::main_agent_extra_tools(c));
         }
     }
@@ -1782,6 +1758,9 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.push(Arc::new(BashTool { c: c.clone() }));
             tools.extend(crate::agent_builtin_tools::workspace_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
+            tools.extend(graph_tools(c));
+            tools.push(record_fact_tool(c));
+            tools.push(report_finding_tool(c));
             tools.extend(source_and_memory_tools(c));
             tools.extend(crate::agent_tools_extra::asset_scope_tools(c, false));
             tools.push(crate::agent_tools_extra::insert_assets_tool(c));
@@ -1789,6 +1768,11 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, false, false, false,
             ));
+            tools.push(crate::agent_tools_extra::list_task_findings_tool(c));
+            tools.extend(crate::agent_tools_extra::traffic_tools(c));
+            tools.extend(crate::agent_tools_extra::ingest_tools(c));
+            tools.extend(crate::agent_tools_extra::ghidra_tools(c));
+            tools.push(crate::agent_tools_extra::ask_operator_tool(c));
             if role == "pentest" {
                 tools.push(crate::agent_tools_extra::todo_write_tool(c));
             }
@@ -1796,6 +1780,7 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
         "reporter" => {
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
             tools.extend(orchestration_readonly_tools(c));
+            tools.extend(crate::agent_tools_extra::reporter_extra_tools(c));
         }
         _ => {
             // planner, auto, mainagent, custom chat agents: read-only host tools + orchestration views
@@ -1809,6 +1794,9 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             ));
             if role == "planner" {
                 tools.push(crate::agent_tools_extra::todo_write_tool(c));
+            }
+            if role == "auto" {
+                tools.extend(crate::agent_tools_extra::auto_orchestration_and_platform_tools(c));
             }
         }
     }
@@ -2243,15 +2231,12 @@ mod tests {
                 d.agents.iter().map(|s| s.to_string()).collect(),
             );
         }
-        for d in crate::tool_registry::orchestration_descriptors() {
-            push_row(
-                d.name.to_string(),
-                d.description,
-                d.schema,
-                d.agents.iter().map(|s| s.to_string()).collect(),
-            );
-        }
-        for d in crate::tool_registry::extended_agent_tool_descriptors() {
+        for d in crate::tool_registry::orchestration_descriptors()
+            .into_iter()
+            .chain(crate::tool_registry::traffic_tool_descriptors())
+            .chain(crate::tool_registry::platform_and_trace_alias_descriptors())
+            .chain(crate::tool_registry::extended_agent_tool_descriptors())
+        {
             push_row(
                 d.name.to_string(),
                 d.description,
@@ -2263,7 +2248,7 @@ mod tests {
             crate::ask_operator::ASK_OPERATOR_TOOL_NAME.to_string(),
             crate::ask_operator::ASK_OPERATOR_DESCRIPTION.to_string(),
             crate::ask_operator::ask_operator_input_schema(),
-            vec!["worker".into()],
+            vec!["worker".into(), "pentest".into()],
         );
         rows
     }
@@ -2281,8 +2266,47 @@ mod tests {
         };
 
         let worker = names("worker");
-        for expected in ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "web_search"] {
+        for expected in [
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "web_search",
+            "record_fact",
+            "report_finding",
+            "list_findings",
+            "list_task_findings",
+            "traffic_search",
+            "traffic_get",
+            "traffic_blob",
+            "traffic_messages",
+            "ask_operator",
+            "ingest_bbot",
+            "ingest_scan_output",
+            "ghidra_status",
+        ] {
             assert!(worker.contains(&expected.to_string()), "worker missing {expected}: {worker:?}");
+        }
+
+        let pentest = names("pentest");
+        for expected in [
+            "Bash",
+            "record_fact",
+            "report_finding",
+            "list_findings",
+            "list_task_findings",
+            "list_assets",
+            "insert_assets",
+            "traffic_search",
+            "traffic_get",
+            "ask_operator",
+            "ingest_scan_output",
+            "ghidra_status",
+        ] {
+            assert!(pentest.contains(&expected.to_string()), "pentest missing {expected}: {pentest:?}");
         }
 
         let planner = names("planner");
@@ -2293,14 +2317,52 @@ mod tests {
         assert!(!planner.contains(&"Write".to_string()));
 
         let auto = names("auto");
-        assert!(auto.contains(&"list_tasks".to_string()));
-        assert!(auto.contains(&"list_task_findings".to_string()));
-        assert!(auto.contains(&"get_task_graph".to_string()));
+        for expected in [
+            "list_tasks",
+            "list_task_findings",
+            "get_task_graph",
+            "get_task_node_detail",
+            "spawn_task",
+            "add_task_hint",
+            "set_goals",
+            "set_constraints",
+            "pause_task",
+            "list_assets",
+            "insert_assets",
+            "add_company_scope",
+            "list_companies",
+            "list_task_worker_traces",
+            "get_task_worker_trace",
+            "search_task_worker_traces",
+            "delete_assets_by_host",
+            "create_custom_tool",
+            "update_custom_tool",
+            "create_mcp",
+            "update_mcp",
+            "create_skill",
+            "update_skill_file",
+        ] {
+            assert!(auto.contains(&expected.to_string()), "auto missing {expected}: {auto:?}");
+        }
         assert!(!auto.contains(&"Bash".to_string()));
 
         let reporter = names("reporter");
-        assert!(reporter.contains(&"Read".to_string()));
-        assert!(reporter.contains(&"list_task_findings".to_string()));
+        for expected in [
+            "Read",
+            "list_task_findings",
+            "get_task_graph",
+            "get_task_node_detail",
+            "list_task_worker_traces",
+            "get_task_worker_trace",
+            "search_task_worker_traces",
+            "update_finding_report",
+            "traffic_search",
+            "traffic_get",
+            "traffic_blob",
+            "traffic_messages",
+        ] {
+            assert!(reporter.contains(&expected.to_string()), "reporter missing {expected}: {reporter:?}");
+        }
         assert!(!reporter.contains(&"Bash".to_string()));
         assert!(!reporter.contains(&"WebFetch".to_string()));
     }
@@ -2387,6 +2449,7 @@ mod tests {
             "get_worker_trace",
             "lease_status",
             "wait_for_lease",
+            "list_task_findings",
         ] {
             assert!(planner_resolved.contains(must_have), "planner missing {must_have}");
         }
@@ -2423,6 +2486,11 @@ mod tests {
             "ghidra_decompile",
             "ask_operator",
             "Bash",
+            "list_task_findings",
+            "traffic_search",
+            "traffic_get",
+            "traffic_blob",
+            "traffic_messages",
         ] {
             assert!(worker_resolved.contains(must_have), "worker missing {must_have}");
         }

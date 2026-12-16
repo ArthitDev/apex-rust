@@ -36,7 +36,7 @@ const LEGACY_TRAFFIC_GET_DESCRIPTION: &str = "Fetch the raw request/response of 
 
 pub const BIND_FINDING_TRAFFIC_DESCRIPTION: &str = "Bind verified real HTTP traffic to an already-registered finding. finding_id is the standalone finding record ID; do not pass an exploration node ID. All refs in a batch succeed or fail together; duplicate refs do not overwrite existing notes. Binding marks any existing report as pending update; do not re-probe or create duplicate findings just to attach more evidence.";
 
-const READER_AGENTS: &str = r#"["worker","reporter"]"#;
+const READER_AGENTS: &str = r#"["worker","reporter","pentest"]"#;
 
 /// Idempotent, user-edit-preserving upgrade of the finding workflow tools.
 /// Errors are logged and leave the relevant one-time flag unset so the next

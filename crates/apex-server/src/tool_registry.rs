@@ -154,16 +154,18 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
                 &["task_id"],
             ),
         ),
-        d(
-            "get_task_graph",
-            "Read the exploration-graph overview of the given task (same as graph_overview), selecting the task via task_id.",
-            obj(json!({"task_id": task_id()}), &["task_id"]),
-        ),
-        d(
-            "list_task_findings",
-            "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
-            obj(json!({"task_id": task_id()}), &["task_id"]),
-        ),
+        ToolDescriptor {
+            name: "get_task_graph",
+            description: "Read the exploration-graph overview of the given task (same as graph_overview), selecting the task via task_id.".to_string(),
+            schema: obj(json!({"task_id": task_id()}), &["task_id"]),
+            agents: &["auto", "reporter"],
+        },
+        ToolDescriptor {
+            name: "list_task_findings",
+            description: "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id (optional inside a task run).".to_string(),
+            schema: obj(json!({"task_id": task_id()}), &[]),
+            agents: &["auto", "reporter", "worker", "planner", "mainagent", "pentest"],
+        },
         d(
             "add_hint",
             "Inject a strategic hint into the given task (that task's planner will read it when generating intents next round).",
@@ -177,10 +179,10 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
                 &["task_id"],
             ),
         ),
-        d(
-            "get_worker_trace",
-            "Read one work's (intent's) execution trace in the given task: step summaries, and the full content of selected steps.",
-            obj(
+        ToolDescriptor {
+            name: "get_worker_trace",
+            description: "Read one work's (intent's) execution trace in the given task: step summaries, and the full content of selected steps.".to_string(),
+            schema: obj(
                 json!({
                     "task_id": task_id(),
                     "intent_id": int("intent id (the work within that task)"),
@@ -188,32 +190,36 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
                 }),
                 &["task_id", "intent_id"],
             ),
-        ),
-        d(
-            "list_worker_traces",
-            "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing.",
-            obj(json!({"task_id": task_id()}), &["task_id"]),
-        ),
-        d(
-            "search_worker_traces",
-            "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).",
-            obj(
+            agents: &["auto", "reporter"],
+        },
+        ToolDescriptor {
+            name: "list_worker_traces",
+            description: "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing.".to_string(),
+            schema: obj(json!({"task_id": task_id()}), &[]),
+            agents: &["auto", "reporter", "planner", "mainagent"],
+        },
+        ToolDescriptor {
+            name: "search_worker_traces",
+            description: "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).".to_string(),
+            schema: obj(
                 json!({"task_id": task_id(), "q": s("search keyword")}),
                 &["task_id", "q"],
             ),
-        ),
-        d(
-            "get_task_node_detail",
-            "Read the full detail of one exploration-graph node of the given task (fact/finding/intent/goal) by id.",
-            obj(
+            agents: &["auto", "reporter"],
+        },
+        ToolDescriptor {
+            name: "get_task_node_detail",
+            description: "Read the full detail of one exploration-graph node of the given task (fact/finding/intent/goal) by id.".to_string(),
+            schema: obj(
                 json!({"task_id": task_id(), "id": int("exploration-graph node id (not an asset id)")}),
                 &["task_id", "id"],
             ),
-        ),
-        d(
-            "update_finding_report",
-            "Save the detailed report (Markdown) of a registered finding. finding_id is the exploration node ID returned by report_finding. Pass evidence_version read from get_finding_traffic so the report cannot overwrite newer evidence changes.",
-            obj(
+            agents: &["auto", "reporter"],
+        },
+        ToolDescriptor {
+            name: "update_finding_report",
+            description: "Save the detailed report (Markdown) of a registered finding. finding_id is the exploration node ID returned by report_finding. Pass evidence_version read from get_finding_traffic so the report cannot overwrite newer evidence changes.".to_string(),
+            schema: obj(
                 json!({
                     "finding_id": int("target vulnerability id (the id returned by report_finding)"),
                     "report": s("full report text, Markdown format"),
@@ -223,7 +229,8 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
                 }),
                 &["finding_id", "report"],
             ),
-        ),
+            agents: &["auto", "reporter"],
+        },
         d(
             "get_finding_traffic",
             GET_FINDING_TRAFFIC_DESCRIPTION,
@@ -262,10 +269,241 @@ pub fn orchestration_descriptors() -> Vec<ToolDescriptor> {
     ]
 }
 
+/// Descriptors for the captured-traffic inspection tools (`traffic_search`,
+/// `traffic_get`, `traffic_blob`, `traffic_messages`).
+pub fn traffic_tool_descriptors() -> Vec<ToolDescriptor> {
+    let readers: &'static [&'static str] = &["worker", "reporter", "pentest"];
+    vec![
+        ToolDescriptor {
+            name: "traffic_search",
+            description: apex_traffic::TRAFFIC_SEARCH_DESCRIPTION.to_string(),
+            schema: obj(
+                json!({
+                    "host": s("target host (bare host, host:port, or full URL)"),
+                    "method": s("optional HTTP method filter"),
+                    "status": s("optional status filter (e.g. 200, 4xx, 500)"),
+                    "url_substr": s("optional URL substring filter"),
+                    "body_contains": s("optional request/response header or body keyword filter"),
+                    "rewritten_only": {"type": "boolean", "description": "optional: only return proxy-rewritten exchanges"},
+                    "page": int("0-based page index (default 0)"),
+                    "per_page": int("items per page (1-10, default 3)"),
+                }),
+                &["host"],
+            ),
+            agents: readers,
+        },
+        ToolDescriptor {
+            name: "traffic_get",
+            description: apex_traffic::TRAFFIC_GET_DESCRIPTION.to_string(),
+            schema: obj(
+                json!({
+                    "id": s("captured exchange id from traffic_search"),
+                    "offset": int("optional byte offset into request/response bodies (default 0)"),
+                    "length": int("optional preview byte length (1-32768, default 8192)"),
+                }),
+                &["id"],
+            ),
+            agents: readers,
+        },
+        ToolDescriptor {
+            name: "traffic_blob",
+            description: "Read a range of bytes from an oversize spilled traffic body by SHA-256 blob hash.".to_string(),
+            schema: obj(
+                json!({
+                    "hash": s("64-char hex blob hash from traffic_get"),
+                    "offset": int("byte offset (default 0)"),
+                    "length": int("byte length (1-8192, default 8192)"),
+                }),
+                &["hash"],
+            ),
+            agents: readers,
+        },
+        ToolDescriptor {
+            name: "traffic_messages",
+            description: "Read captured WebSocket or SSE stream messages for a captured exchange.".to_string(),
+            schema: obj(
+                json!({
+                    "exchange_id": s("captured exchange id"),
+                    "direction": s("optional direction filter: c2s or s2c"),
+                    "offset": int("message offset (default 0)"),
+                    "limit": int("maximum messages to return (1-200, default 50)"),
+                }),
+                &["exchange_id"],
+            ),
+            agents: readers,
+        },
+    ]
+}
+
+/// Descriptors for cross-task prompt-referenced aliases (`add_task_hint`,
+/// `*_task_worker_trace*`) and platform management tools (`delete_assets_by_host`,
+/// `create_custom_tool`, `update_custom_tool`, `create_mcp`, `update_mcp`,
+/// `create_skill`, `update_skill_file`).
+pub fn platform_and_trace_alias_descriptors() -> Vec<ToolDescriptor> {
+    let auto: &'static [&'static str] = &["auto"];
+    let auto_reporter: &'static [&'static str] = &["auto", "reporter"];
+    let task_id = || s("task id");
+    vec![
+        ToolDescriptor {
+            name: "add_task_hint",
+            description: "Inject a strategic hint (and optional traffic_refs) into an existing task by task_id.".to_string(),
+            schema: obj(
+                json!({
+                    "task_id": task_id(),
+                    "text": s("hint text"),
+                    "asset_ids": {"type": "array", "items": {"type": "integer"}, "description": "anchored asset ids (optional)"},
+                    "traffic_refs": hint_traffic_schema(),
+                }),
+                &["task_id"],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "list_task_worker_traces",
+            description: "List which works (intents) have run in the given task.".to_string(),
+            schema: obj(json!({"task_id": task_id(), "q": s("optional summary filter"), "limit": int("max results (default 50)")}), &["task_id"]),
+            agents: auto_reporter,
+        },
+        ToolDescriptor {
+            name: "get_task_worker_trace",
+            description: "Read one work's (intent's) execution trace in the given task.".to_string(),
+            schema: obj(
+                json!({
+                    "task_id": task_id(),
+                    "intent_id": int("intent id (the work within that task)"),
+                    "step_ids": {"type": "array", "items": {"type": "integer"}, "description": "optional step ids to fetch full content for (at most 5)"},
+                    "q": s("optional keyword filter"),
+                    "limit": int("max steps (default 50)"),
+                }),
+                &["task_id", "intent_id"],
+            ),
+            agents: auto_reporter,
+        },
+        ToolDescriptor {
+            name: "search_task_worker_traces",
+            description: "Search execution traces of all works in the given task by keyword.".to_string(),
+            schema: obj(
+                json!({"task_id": task_id(), "q": s("search keyword"), "limit": int("max hits (default 100)")}),
+                &["task_id", "q"],
+            ),
+            agents: auto_reporter,
+        },
+        ToolDescriptor {
+            name: "delete_assets_by_host",
+            description: "Delete stored assets matching the given hostname/domain.".to_string(),
+            schema: obj(json!({"host": s("hostname or domain whose assets should be deleted")}), &["host"]),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "create_custom_tool",
+            description: "Create a custom platform tool (kind=command|script|http|shell).".to_string(),
+            schema: obj(
+                json!({
+                    "key": s("lowercase tool identifier (letters/digits/underscores, starting with a letter)"),
+                    "kind": s("command, script, http, or shell"),
+                    "description": s("tool description shown to agents"),
+                    "schema": {"type": "object", "description": "JSON Schema for tool input"},
+                    "exec": {"type": "object", "description": "execution definition (command/code/url/etc.)"},
+                    "agents": {"type": "array", "items": {"type": "string"}, "description": "bound agent keys (default [\"worker\"])"},
+                    "enabled": {"type": "boolean"},
+                    "deferred": {"type": "boolean"},
+                }),
+                &["key", "kind", "exec"],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "update_custom_tool",
+            description: "Update an existing non-system custom platform tool.".to_string(),
+            schema: obj(
+                json!({
+                    "key": s("existing custom tool key"),
+                    "kind": s("command, script, http, or shell"),
+                    "description": s("tool description shown to agents"),
+                    "schema": {"type": "object", "description": "JSON Schema for tool input"},
+                    "exec": {"type": "object", "description": "execution definition"},
+                    "agents": {"type": "array", "items": {"type": "string"}},
+                    "enabled": {"type": "boolean"},
+                    "deferred": {"type": "boolean"},
+                }),
+                &["key", "kind", "exec"],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "create_mcp",
+            description: "Create a platform MCP server configuration (stdio, http, or sse).".to_string(),
+            schema: obj(
+                json!({
+                    "name": s("unique MCP server name"),
+                    "transport": s("stdio, http, or sse"),
+                    "command": s("executable for stdio transport"),
+                    "args": {"type": "array", "items": {"type": "string"}},
+                    "env": {"type": "object"},
+                    "url": s("endpoint URL for http/sse transport"),
+                    "enabled": {"type": "boolean"},
+                    "insecure": {"type": "boolean"},
+                    "timeout_seconds": int("request timeout in seconds"),
+                }),
+                &["name", "transport"],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "update_mcp",
+            description: "Update an existing platform MCP server configuration by id or name.".to_string(),
+            schema: obj(
+                json!({
+                    "id": int("optional MCP server id"),
+                    "name": s("MCP server name"),
+                    "transport": s("stdio, http, or sse"),
+                    "command": s("executable for stdio transport"),
+                    "args": {"type": "array", "items": {"type": "string"}},
+                    "env": {"type": "object"},
+                    "url": s("endpoint URL for http/sse transport"),
+                    "enabled": {"type": "boolean"},
+                    "insecure": {"type": "boolean"},
+                    "timeout_seconds": int("request timeout in seconds"),
+                }),
+                &[],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "create_skill",
+            description: "Create or overwrite a platform skill's SKILL.md from structured fields or raw markdown content.".to_string(),
+            schema: obj(
+                json!({
+                    "name": s("skill directory name"),
+                    "description": s("short skill description"),
+                    "instructions": s("markdown instructions body"),
+                    "content": s("optional full SKILL.md content (used when structured fields are omitted)"),
+                    "mcps": {"type": "array", "items": {"type": "string"}},
+                }),
+                &["name"],
+            ),
+            agents: auto,
+        },
+        ToolDescriptor {
+            name: "update_skill_file",
+            description: "Create or update a file inside an existing or new skill directory (default SKILL.md).".to_string(),
+            schema: obj(
+                json!({
+                    "name": s("skill directory name"),
+                    "file": s("relative file path inside the skill directory (default SKILL.md)"),
+                    "content": s("new file content"),
+                }),
+                &["name", "content"],
+            ),
+            agents: auto,
+        },
+    ]
+}
+
 /// Descriptors for the white-box source-surface and cross-task semantic-memory
 /// tools the live server adapters expose to planner/worker runs.
 pub fn extended_agent_tool_descriptors() -> Vec<ToolDescriptor> {
-    let agents: &'static [&'static str] = &["planner", "worker"];
+    let agents: &'static [&'static str] = &["planner", "worker", "pentest"];
     let mut out = Vec::new();
     let (_, description, schema) = ingest_source_routes_descriptor();
     out.push(ToolDescriptor {
@@ -303,11 +541,27 @@ pub fn extended_agent_tool_descriptors() -> Vec<ToolDescriptor> {
 /// upgrades. Mirrors the Go `wireTools` + `seedOrchestrationTools` sequence.
 pub async fn seed_tools(srv: &Server) {
     let pg = srv.db();
+    let descriptors = orchestration_descriptors();
+    // Merge agent lists for tool keys appearing in both `builtin_tool_seeds()`
+    // and `orchestration_descriptors()` (such as `add_hint`, `get_worker_trace`)
+    // so neither in-task nor cross-task roles are shadowed on first seed.
+    let orch_by_name: HashMap<&str, &ToolDescriptor> =
+        descriptors.iter().map(|d| (d.name, d)).collect();
+    let mut seeded_keys: HashSet<String> = HashSet::new();
+
     // Built-in domain tools of the planner/worker/mainagent/goals/auto/pentest.
     for seed in builtin_tool_seeds() {
-        let agents = json!(seed.agents);
+        let mut agents = seed.agents;
+        if let Some(od) = orch_by_name.get(seed.key.as_str()) {
+            for a in od.agents {
+                if !agents.iter().any(|x| x == a) {
+                    agents.push((*a).to_string());
+                }
+            }
+        }
+        seeded_keys.insert(seed.key.clone());
         if let Err(e) = pg
-            .seed_tool(&seed.key, &seed.desc, &seed.schema, &agents)
+            .seed_tool(&seed.key, &seed.desc, &seed.schema, &json!(agents))
             .await
         {
             warn!(tool = %seed.key, err = %e, "[tools] seed failed");
@@ -315,6 +569,7 @@ pub async fn seed_tools(srv: &Server) {
     }
     // Skill tools (`Skill`, `list_skills`).
     for t in &skill_tool_descriptors() {
+        seeded_keys.insert(t.name.to_string());
         if let Err(e) = pg
             .seed_tool(t.name, &t.description, &t.schema, &json!(t.agents))
             .await
@@ -322,9 +577,11 @@ pub async fn seed_tools(srv: &Server) {
             warn!(tool = t.name, err = %e, "[tools] seed skill tool failed");
         }
     }
-    // Cross-task orchestration tools (default: Auto; bind_finding_traffic: reporter).
-    let descriptors = orchestration_descriptors();
+    // Cross-task orchestration tools.
     for t in &descriptors {
+        if !seeded_keys.insert(t.name.to_string()) {
+            continue;
+        }
         if let Err(e) = pg
             .seed_tool(t.name, &t.description, &t.schema, &json!(t.agents))
             .await
@@ -332,7 +589,14 @@ pub async fn seed_tools(srv: &Server) {
             warn!(tool = t.name, err = %e, "[tools] seed failed");
         }
     }
-    for t in &extended_agent_tool_descriptors() {
+    for t in extended_agent_tool_descriptors()
+        .into_iter()
+        .chain(traffic_tool_descriptors())
+        .chain(platform_and_trace_alias_descriptors())
+    {
+        if !seeded_keys.insert(t.name.to_string()) {
+            continue;
+        }
         if let Err(e) = pg
             .seed_tool(t.name, &t.description, &t.schema, &json!(t.agents))
             .await
@@ -345,7 +609,7 @@ pub async fn seed_tools(srv: &Server) {
             crate::ask_operator::ASK_OPERATOR_TOOL_NAME,
             crate::ask_operator::ASK_OPERATOR_DESCRIPTION,
             &crate::ask_operator::ask_operator_input_schema(),
-            &json!(["worker"]),
+            &json!(["worker", "pentest"]),
         )
         .await
     {
@@ -1429,6 +1693,31 @@ pub fn build_registry(srv: &Arc<Server>) -> Arc<ToolRegistry> {
     {
         let weak = weak.clone();
         reg.register(
+            "update_finding_report",
+            Arc::new(move |scope: &RunScope| {
+                let weak = weak.clone();
+                let scope = scope.clone();
+                let spec = crate::agent_tools::descriptor("update_finding_report")?;
+                Some(crate::agent_tools::FnTool::build(spec, move |input| {
+                    let weak = weak.clone();
+                    let scope = scope.clone();
+                    Box::pin(async move {
+                        let srv = weak
+                            .upgrade()
+                            .ok_or_else(|| "server is shutting down".to_string())?;
+                        let ctx = scope.agent_ctx();
+                        crate::agent_tools_extra::run_update_finding_report_with_server(
+                            &srv, &ctx, &input,
+                        )
+                        .await
+                    })
+                }))
+            }),
+        );
+    }
+    {
+        let weak = weak.clone();
+        reg.register(
             "traffic_surface",
             Arc::new(move |_scope: &RunScope| {
                 Some(Arc::new(TrafficSurfaceTool { srv: weak.clone() }) as Arc<dyn CoreTool>)
@@ -1697,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_finding_traffic_defaults_to_the_reporter() {
+    fn finding_and_trace_tools_have_role_scoped_bindings() {
         let d = orchestration_descriptors();
         let bind = d.iter().find(|d| d.name == "bind_finding_traffic").unwrap();
         assert_eq!(bind.agents, &["reporter"]);
@@ -1706,11 +1995,63 @@ mod tests {
             let t = d.iter().find(|d| d.name == name).unwrap();
             assert!(t.agents.contains(&"auto") && t.agents.contains(&"reporter"));
         }
+        let task_reading = [
+            "get_task_graph",
+            "list_task_findings",
+            "get_worker_trace",
+            "list_worker_traces",
+            "search_worker_traces",
+            "get_task_node_detail",
+            "update_finding_report",
+        ];
+        for name in task_reading {
+            let t = d.iter().find(|d| d.name == name).unwrap();
+            assert!(t.agents.contains(&"auto") && t.agents.contains(&"reporter"), "{name}");
+        }
+        let findings = d.iter().find(|d| d.name == "list_task_findings").unwrap();
+        for role in ["worker", "planner", "mainagent", "pentest"] {
+            assert!(findings.agents.contains(&role), "list_task_findings missing {role}");
+        }
         assert!(
             d.iter()
-                .filter(|d| d.name != "bind_finding_traffic" && !traffic_tools.contains(&d.name))
+                .filter(|d| {
+                    d.name != "bind_finding_traffic"
+                        && !traffic_tools.contains(&d.name)
+                        && !task_reading.contains(&d.name)
+                })
                 .all(|d| d.agents == ["auto"])
         );
+    }
+
+    #[test]
+    fn traffic_and_platform_descriptors_cover_prompt_tools() {
+        let traffic: Vec<&str> = traffic_tool_descriptors().iter().map(|d| d.name).collect();
+        assert_eq!(
+            traffic,
+            vec!["traffic_search", "traffic_get", "traffic_blob", "traffic_messages"]
+        );
+        for d in traffic_tool_descriptors() {
+            for role in ["worker", "reporter", "pentest"] {
+                assert!(d.agents.contains(&role), "{} missing {role}", d.name);
+            }
+        }
+        let platform: Vec<&str> =
+            platform_and_trace_alias_descriptors().iter().map(|d| d.name).collect();
+        for name in [
+            "add_task_hint",
+            "list_task_worker_traces",
+            "get_task_worker_trace",
+            "search_task_worker_traces",
+            "delete_assets_by_host",
+            "create_custom_tool",
+            "update_custom_tool",
+            "create_mcp",
+            "update_mcp",
+            "create_skill",
+            "update_skill_file",
+        ] {
+            assert!(platform.contains(&name), "missing platform descriptor {name}");
+        }
     }
 
     #[tokio::test]

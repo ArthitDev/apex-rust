@@ -1612,20 +1612,47 @@ impl ConversationRunner for RuntimeConversationRunner {
             // tools with the agent's registry-resolved tools (skills, MCP, custom).
             if let Some(env) = srv.agent_env.get().cloned() {
                 let reg_opt = env.registry.clone().or_else(|| srv.tools.get().cloned());
+                // Triggered conversations (e.g. the reporter) carry the task(s)
+                // whose event fired them; expose the primary task/exploration as
+                // task context for task-bound roles. The cross-task `auto`
+                // orchestrator intentionally keeps no task context so it can
+                // inspect and manage every task.
+                let bind_task_context = c.agent_key.trim() != "auto";
+                let source_task_id = if bind_task_context {
+                    run.source_task_ids
+                        .iter()
+                        .copied()
+                        .find(|id| *id > 0)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let source_task = if source_task_id > 0 {
+                    db.get_task(source_task_id).await.ok().flatten()
+                } else {
+                    None
+                };
+                let (ctx_task_id, ctx_exp_id) = source_task
+                    .map(|t| (t.id, t.exploration_id))
+                    .unwrap_or((0, 0));
                 let scope = RunScope {
                     agent_key: c.agent_key.clone(),
-                    task_id: 0,
-                    exploration_id: 0,
+                    task_id: ctx_task_id,
+                    exploration_id: ctx_exp_id,
                     intent_id: 0,
                     session_id: session_id.clone(),
                 };
                 let tctx = ToolCtx {
                     env: env.clone(),
-                    task_id: 0,
-                    exp_id: 0,
+                    task_id: ctx_task_id,
+                    exp_id: ctx_exp_id,
                     intent_id: 0,
                     worker: conv_worker.to_string(),
-                    handle: crate::task_runtime::TaskHandle::new(0),
+                    handle: crate::task_runtime::TaskHandle::new(if ctx_task_id > 0 {
+                        ctx_task_id
+                    } else {
+                        0
+                    }),
                     plan: Arc::new(PlanState::default()),
                     run_dir: env.data_dir.join("conversations").join(c.id.to_string()),
                 };
@@ -1646,11 +1673,13 @@ impl ConversationRunner for RuntimeConversationRunner {
                         provider: resolved.provider.clone(),
                         model: resolved.cfg.model.clone(),
                     });
-                    let mut spec = SessionSpec::new(
-                        completer,
-                        AgentContext::with_cancel(run.cancel.clone()),
-                        run.message.clone(),
-                    );
+                    let base_ctx = AgentContext::with_cancel(run.cancel.clone());
+                    let conv_ctx = if bind_task_context {
+                        apex_agent::runinfo::with_source_tasks(&base_ctx, &run.source_task_ids)
+                    } else {
+                        base_ctx
+                    };
+                    let mut spec = SessionSpec::new(completer, conv_ctx, run.message.clone());
                     spec.system = vec![conv_system.clone()];
                     spec.tools = tools;
                     spec.poll_dynamic_tools = poll_dynamic_tools;
