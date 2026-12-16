@@ -1906,9 +1906,9 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     return Err("close_reason is required when closing/falsifying a hypothesis".into());
                 }
                 let node_state = match state_in.as_str() {
-                    "closed" | "falsified" => "stopped",
+                    "closed" | "falsified" => "dismissed",
                     "confirmed" => "confirmed",
-                    _ => "open",
+                    _ => "origin",
                 };
                 let status = if closing { "closed" } else { "open" };
 
@@ -1922,7 +1922,7 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                         return Err(format!("node {id} is not a hypothesis"));
                     }
                     let was_closed = s_of(&existing.payload, "status") == "closed"
-                        || existing.state == "stopped";
+                        || matches!(existing.state.as_str(), "stopped" | "dismissed");
                     if was_closed && !closing && (new_evidence.is_empty() || reopen_reason.is_empty()) {
                         return Err(
                             "reopening a closed hypothesis requires both new_evidence and reopen_reason"
@@ -2062,7 +2062,7 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                 if !traffic_refs.is_empty() {
                     payload.insert("traffic_refs".into(), json!(traffic_refs));
                 }
-                let state = if status == "closed" { "stopped" } else { "confirmed" };
+                let state = if status == "closed" { "dismissed" } else { "confirmed" };
                 let st = c.store();
                 let id = st
                     .add_node(KIND_FACT, &Value::Object(payload), 5, state, &c.worker, &asset_ids)
@@ -4204,6 +4204,7 @@ pub(crate) fn reporter_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     out.push(search_worker_traces_tool(c, "search_task_worker_traces"));
     out.push(update_finding_report_tool(c));
     out
+}
 
 #[cfg(test)]
 mod tests {
