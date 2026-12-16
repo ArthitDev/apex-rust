@@ -119,14 +119,10 @@ pub fn lock_down_ca_key(data_dir: &Path) -> Result<(), String> {
 }
 
 pub fn lock_down_private_data_dirs(data_dir: &Path) -> Result<(), String> {
-    for sub in ["transcripts", "noa-archive"] {
-        let p = data_dir.join(sub);
-        if p.exists() {
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("chmod {}: {e}", p.display()))?;
-        }
-    }
-    Ok(())
+    // Use the directory-fd based implementation so nested transcript files are
+    // narrowed to 0600 and symlinks/hardlinks are refused. Keeping this entry
+    // point for callers that import it from `execpriv`.
+    crate::datadir_private::lock_down_private_data_dirs(data_dir)
 }
 
 pub fn allow_unisolated_from_env() -> bool {

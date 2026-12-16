@@ -839,13 +839,44 @@ impl FileTranscripts {
         let Some(p) = self.path(id) else {
             return Ok(());
         };
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            // Create missing directories already 0700 and narrow an existing
+            // directory that may have been restored with wider permissions.
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.dir)
+                .map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        }
         let tmp = p.with_extension("json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec(messages).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| e.to_string())?;
+            }
+            let body = serde_json::to_vec(messages).map_err(|e| e.to_string())?;
+            f.write_all(&body).map_err(|e| e.to_string())?;
+            f.flush().map_err(|e| e.to_string())?;
+        }
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 }
@@ -982,6 +1013,30 @@ mod tests {
         assert!(!dir.join("../evil.json").exists());
         std::fs::write(dir.join("bad.json"), b"{not json").unwrap();
         assert!(store.load("bad").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcripts_are_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("apex-tx-mode-{}", uuid::Uuid::new_v4().simple()));
+        let store = FileTranscripts::new(&dir);
+        store.save("exp1-main", &[llm::user_text("secret")]).unwrap();
+        let mode = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("exp1-main.json")), 0o600);
+        // A later save narrows a pre-existing wider file mode as well.
+        std::fs::set_permissions(dir.join("exp1-main.json"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        store.save("exp1-main", &[llm::user_text("secret2")]).unwrap();
+        assert_eq!(mode(&dir.join("exp1-main.json")), 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 

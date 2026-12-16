@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.9.4] - 2026-12-16
 
 ### Added
 
@@ -14,6 +14,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - Hardened live tool adapters: path confinement, Ghidra streaming size cap, network hostname validation, credential whitespace/redaction, expired allow-rule handling, input bounds, and panic removal; corrected hypothesis/capability fact states to valid PostgreSQL `ck_node_state` values.
 - CI now runs `verify-roadmap.mjs --mode repo` and `--mode self-test`; skills references and README/AGENTS/Thai docs aligned with live tool wiring and Docker `APEX_NEVER_CIDRS` testing limitations.
+
+### Security
+
+- **Prompt-injection hardening aligned with CVE-2026-151911.** `APEX_SANDBOX` now defaults to and parses blank values as `required` with a regression test; transcript writes enforce Unix `0700`/`0600` owner-only permissions and startup private-data locking delegates to `datadir_private` (fail-closed on symlinks/hardlinks); `auto` conversation sessions now run under `GovernanceRuntimeHook`, and persistent platform tools (`create_custom_tool`, `update_custom_tool`, `create_mcp`, `update_mcp`, `create_skill`, `update_skill_file`) require an enabled intercept rule plus operator approval when asked and always emit `guard.persistence.*` audit events. Documented the invariants in `docs/security/SANDBOX.th.md`.
 
 ## [0.9.3] - 2026-12-16
 

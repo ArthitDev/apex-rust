@@ -1684,6 +1684,10 @@ impl ConversationRunner for RuntimeConversationRunner {
                     spec.tools = tools;
                     spec.poll_dynamic_tools = poll_dynamic_tools;
                     spec.tool_output_dir = Some(tctx.run_dir.join("tool-output"));
+                    // Conversation tools (notably the `auto` role's persistent
+                    // platform tools) must pass the same governance hook as
+                    // planner/worker sessions.
+                    spec.hooks = env.guard.as_ref().and_then(|f| f(&scope));
                     spec.max_turns = if agent.max_turns > 0 { agent.max_turns as usize } else { 30 };
                     spec.max_duration = std::time::Duration::from_secs(secs as u64);
                     spec.max_tokens = 4096;
@@ -1793,6 +1797,148 @@ pub struct GovernanceRuntimeHook {
     pub task_id: Option<i64>,
     pub trace_id: String,
     pub actor: String,
+    pub interceptor: Option<Arc<apex_intercept::Interceptor>>,
+}
+
+const PERSISTENT_PLATFORM_TOOLS: &[&str] = &[
+    "create_custom_tool",
+    "update_custom_tool",
+    "create_mcp",
+    "update_mcp",
+    "create_skill",
+    "update_skill_file",
+];
+
+impl GovernanceRuntimeHook {
+    async fn record_audit(
+        &self,
+        tool_name: &str,
+        event_type: &str,
+        action: &str,
+        risk_level: &str,
+        summary: String,
+        payload: serde_json::Value,
+    ) {
+        self.audit_chain.append(apex_guard::NewAuditEvent {
+            trace_id: self.trace_id.clone(),
+            span_id: String::new(),
+            task_id: self.task_id,
+            actor: self.actor.clone(),
+            event_type: event_type.into(),
+            tool_name: tool_name.to_string(),
+            action: action.into(),
+            risk_level: risk_level.into(),
+            summary: summary.clone(),
+            payload_json: payload.clone(),
+        });
+        let _ = self
+            .db
+            .append_security_audit_event(apex_db::security_governance::NewSecurityAuditRow {
+                trace_id: self.trace_id.clone(),
+                span_id: String::new(),
+                task_id: self.task_id,
+                actor: self.actor.clone(),
+                event_type: event_type.into(),
+                tool_name: tool_name.to_string(),
+                action: action.into(),
+                risk_level: risk_level.into(),
+                summary,
+                payload_json: payload,
+            })
+            .await;
+    }
+
+    fn conversation_id(&self) -> i64 {
+        self.trace_id
+            .strip_prefix("conv")
+            .and_then(|rest| rest.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .unwrap_or(0)
+    }
+
+    fn intercept_context(&self) -> apex_intercept::InterceptContext {
+        let task_id = self
+            .task_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        apex_intercept::InterceptContext::default()
+            .with_conv_id(self.conversation_id())
+            .with_task_context(task_id, self.actor.clone(), None)
+    }
+
+    /// Persistent platform-management tools (`auto` agent only) must always
+    /// pass an enabled intercept rule and are audited. Missing rules or an
+    /// unavailable interceptor fail closed.
+    async fn check_persistence_approval(&self, name: &str, input: &[u8]) -> Option<String> {
+        if !PERSISTENT_PLATFORM_TOOLS.contains(&name) {
+            return None;
+        }
+        let Some(ic) = &self.interceptor else {
+            return Some(format!(
+                "persistent platform tool '{name}' refused: approval interceptor is unavailable"
+            ));
+        };
+        let Some(dec) = ic.match_call(name, input).await else {
+            return Some(format!(
+                "persistent platform tool '{name}' refused: no enabled intercept rule matches this tool"
+            ));
+        };
+        match dec.action.as_str() {
+            "allow" => {
+                self.record_audit(
+                    name,
+                    "guard.persistence.allowed",
+                    "allow",
+                    "high",
+                    format!(
+                        "persistent platform tool '{name}' allowed by rule '{}'",
+                        dec.rule_name
+                    ),
+                    serde_json::json!({ "tool": name, "rule": dec.rule_name }),
+                )
+                .await;
+                None
+            }
+            "deny" => Some(format!(
+                "persistent platform tool '{name}' denied by rule '{}': {}",
+                dec.rule_name, dec.message
+            )),
+            "ask" => {
+                self.record_audit(
+                    name,
+                    "guard.persistence.approval_requested",
+                    "ask",
+                    "high",
+                    format!(
+                        "persistent platform tool '{name}' requires operator approval (rule '{}')",
+                        dec.rule_name
+                    ),
+                    serde_json::json!({ "tool": name, "rule": dec.rule_name }),
+                )
+                .await;
+                let ctx = self.intercept_context();
+                if ic.handle_ask(&ctx, self.conversation_id(), &dec, name, input).await {
+                    self.record_audit(
+                        name,
+                        "guard.persistence.approved",
+                        "allow",
+                        "high",
+                        format!("persistent platform tool '{name}' approved by operator"),
+                        serde_json::json!({ "tool": name, "rule": dec.rule_name }),
+                    )
+                    .await;
+                    None
+                } else {
+                    Some(format!(
+                        "persistent platform tool '{name}' requires operator approval: manual approval not granted (user rejected or approval timed out)"
+                    ))
+                }
+            }
+            other => Some(format!(
+                "persistent platform tool '{name}' refused: unsupported intercept action {other:?}"
+            )),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -1883,7 +2029,22 @@ impl apex_support::harness::HookRunner for GovernanceRuntimeHook {
             return (true, reason, Vec::new());
         }
 
-        // 3. Taint-escalated risk auditing.
+        // 3. Persistent platform-management tools always require an explicit
+        // rule/all gated approval and are recorded in the audit chain.
+        if let Some(reason) = self.check_persistence_approval(name, input).await {
+            self.record_audit(
+                name,
+                "guard.persistence.blocked",
+                "block",
+                "high",
+                reason.clone(),
+                serde_json::json!({ "tool": name }),
+            )
+            .await;
+            return (true, reason, Vec::new());
+        }
+
+        // 4. Taint-escalated risk auditing.
         if self.taint_tracker.is_tainted(&self.trace_id) {
             let risk = apex_intercept::assess_risk_with_taint(name, input, true);
             if matches!(risk.level.as_str(), "high" | "critical") {
@@ -2002,6 +2163,7 @@ pub fn install(srv: &Arc<Server>) -> Arc<DbTaskLlmSource> {
     let audit_chain = srv.audit_chain.clone();
     let taint_tracker = srv.taint_tracker.clone();
     let guard_db = srv.mgr.db.clone();
+    let guard_interceptor = srv.interceptor.clone();
     let guard_factory: crate::agent_tools::GuardFactory = Arc::new(move |scope: &RunScope| {
         let trace_id = if scope.task_id > 0 {
             format!("task-{}", scope.task_id)
@@ -2018,6 +2180,7 @@ pub fn install(srv: &Arc<Server>) -> Arc<DbTaskLlmSource> {
             task_id: (scope.task_id > 0).then_some(scope.task_id),
             trace_id,
             actor: scope.agent_key.clone(),
+            interceptor: Some(guard_interceptor.clone()),
         }))
     });
     let env = Arc::new(AgentEnv {
@@ -2516,6 +2679,7 @@ mod tests {
             task_id: Some(77),
             trace_id: "task-77".into(),
             actor: "worker".into(),
+            interceptor: None,
         };
         let ctx = apex_support::llm::Context::background();
 
@@ -2567,6 +2731,124 @@ mod tests {
         let verify = audit_chain.verify();
         assert!(verify.valid);
         assert!(verify.checked >= 3);
+    }
+
+    #[tokio::test]
+    async fn governance_runtime_hook_gates_persistent_platform_tools() {
+        use apex_intercept::InterceptRule;
+        use apex_support::harness::HookRunner;
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(20))
+            .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_persistence_test")
+            .expect("lazy pool");
+        let db = Arc::new(apex_db::DB { pool });
+        let ic = Arc::new(apex_intercept::Interceptor::new(Arc::new(
+            apex_guard::NullInterceptDb,
+        )));
+        ic.set_rules_for_test(vec![
+            InterceptRule {
+                id: 1,
+                name: "deny-custom-tool".into(),
+                enabled: true,
+                priority: 95,
+                match_target: "tool_name".into(),
+                match_type: "regex".into(),
+                pattern: "^(?:create_custom_tool|update_custom_tool)$".into(),
+                action: "deny".into(),
+                message: "custom tools are blocked by test policy".into(),
+                ..Default::default()
+            },
+            InterceptRule {
+                id: 2,
+                name: "allow-mcp".into(),
+                enabled: true,
+                priority: 95,
+                match_target: "tool_name".into(),
+                match_type: "regex".into(),
+                pattern: "^(?:create_mcp|update_mcp)$".into(),
+                action: "allow".into(),
+                ..Default::default()
+            },
+            InterceptRule {
+                id: 3,
+                name: "ask-skill".into(),
+                enabled: true,
+                priority: 95,
+                match_target: "tool_name".into(),
+                match_type: "regex".into(),
+                pattern: "^(?:create_skill|update_skill_file)$".into(),
+                action: "ask".into(),
+                timeout_enabled: true,
+                timeout_seconds: 1,
+                timeout_action: "deny".into(),
+                ..Default::default()
+            },
+        ]);
+        let audit_chain = Arc::new(apex_guard::AuditChain::new());
+        let hook = GovernanceRuntimeHook {
+            emergency_stop: Arc::new(apex_guard::EmergencyStopSwitch::new()),
+            audit_chain: audit_chain.clone(),
+            taint_tracker: Arc::new(apex_guard::TaintTracker::new()),
+            db,
+            task_id: None,
+            trace_id: "conv-auto-1".into(),
+            actor: "auto".into(),
+            interceptor: Some(ic),
+        };
+        let ctx = apex_support::llm::Context::background();
+
+        let (block, reason, _) = hook
+            .pre_tool_use(&ctx, "create_custom_tool", br#"{"name":"x"}"#)
+            .await;
+        assert!(block);
+        assert!(reason.contains("denied by rule 'deny-custom-tool'"), "{reason}");
+
+        let (block, reason, _) = hook
+            .pre_tool_use(&ctx, "create_mcp", br#"{}"#)
+            .await;
+        assert!(!block, "{reason}");
+
+        let (block, reason, _) = hook
+            .pre_tool_use(&ctx, "create_skill", br#"{}"#)
+            .await;
+        assert!(block);
+        assert!(reason.contains("manual approval not granted"), "{reason}");
+
+        // No matching rule means fail-closed, not silent allow.
+        let empty = Arc::new(apex_intercept::Interceptor::new(Arc::new(
+            apex_guard::NullInterceptDb,
+        )));
+        let no_rules_hook = GovernanceRuntimeHook {
+            emergency_stop: Arc::new(apex_guard::EmergencyStopSwitch::new()),
+            audit_chain: Arc::new(apex_guard::AuditChain::new()),
+            taint_tracker: Arc::new(apex_guard::TaintTracker::new()),
+            db: Arc::new(apex_db::DB {
+                pool: sqlx::postgres::PgPoolOptions::new()
+                    .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_empty_rules")
+                    .expect("lazy pool"),
+            }),
+            task_id: None,
+            trace_id: "conv-auto-2".into(),
+            actor: "auto".into(),
+            interceptor: Some(empty),
+        };
+        let (block, reason, _) = no_rules_hook
+            .pre_tool_use(&ctx, "create_custom_tool", br#"{}"#)
+            .await;
+        assert!(block);
+        assert!(reason.contains("no enabled intercept rule matches"), "{reason}");
+
+        let events = audit_chain.events();
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "guard.persistence.blocked"));
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "guard.persistence.allowed"));
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "guard.persistence.approval_requested"));
     }
 
     #[test]

@@ -154,11 +154,8 @@ pub struct PanelConfig {
     pub runner_token: String,
 }
 
-pub fn mode_from_env() -> Result<String, SandboxError> {
-    let raw = std::env::var(ENV_SANDBOX_MODE)
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+fn parse_mode(raw: &str) -> Result<String, SandboxError> {
+    let raw = raw.trim().to_ascii_lowercase();
     match raw.as_str() {
         "" | MODE_REQUIRED => Ok(MODE_REQUIRED.to_string()),
         MODE_OFF => Ok(MODE_OFF.to_string()),
@@ -166,6 +163,11 @@ pub fn mode_from_env() -> Result<String, SandboxError> {
             "invalid {ENV_SANDBOX_MODE}={raw:?} (want {MODE_REQUIRED:?} or {MODE_OFF:?})"
         ))),
     }
+}
+
+pub fn mode_from_env() -> Result<String, SandboxError> {
+    let raw = std::env::var(ENV_SANDBOX_MODE).unwrap_or_default();
+    parse_mode(&raw)
 }
 
 pub fn panel_config_from_env() -> Result<PanelConfig, SandboxError> {
@@ -188,4 +190,18 @@ pub fn panel_config_from_env() -> Result<PanelConfig, SandboxError> {
         runner_url,
         runner_token,
     })
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn unset_or_blank_sandbox_mode_defaults_to_required() {
+        assert_eq!(parse_mode("").unwrap(), MODE_REQUIRED);
+        assert_eq!(parse_mode("  \t ").unwrap(), MODE_REQUIRED);
+        assert_eq!(parse_mode("REQUIRED").unwrap(), MODE_REQUIRED);
+        assert_eq!(parse_mode(" off ").unwrap(), MODE_OFF);
+        assert!(parse_mode("disabled").is_err());
+    }
 }
