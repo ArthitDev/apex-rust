@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Persistent `TodoWrite` for live planner runs.** Added migration `0035_task_todos.sql`, PostgreSQL task-scoped todo storage, a server-backed `TodoWrite` tool, planner prompt injection across rounds, and unit/PostgreSQL tests.
+- **Remaining live role tools wired.** `list_task_findings` is task-scoped for planner/worker/mainagent, traffic readers (`traffic_search`, `traffic_get`, `traffic_blob`, `traffic_messages`), `update_finding_report`, prompt-referenced auto/reporter tools, task trace aliases, and pentest ingest/Ghidra/operator tools are now registered and role-bound.
+- **PostgreSQL integration tests and live smoke script.** Added `crates/apex-server/tests/pg_agent_tools_extra.rs` and `scripts/smoke-live-tools.sh` (targetless task, `unknown tool` detection, cleanup, offline self-tests).
+
+### Fixed
+
+- Hardened live tool adapters: path confinement, Ghidra streaming size cap, network hostname validation, credential whitespace/redaction, expired allow-rule handling, input bounds, and panic removal; corrected hypothesis/capability fact states to valid PostgreSQL `ck_node_state` values.
+- CI now runs `verify-roadmap.mjs --mode repo` and `--mode self-test`; skills references and README/AGENTS/Thai docs aligned with live tool wiring and Docker `APEX_NEVER_CIDRS` testing limitations.
+
 ## [0.9.3] - 2026-12-16
 
 ### Fixed
