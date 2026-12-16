@@ -89,7 +89,23 @@ pub fn valid_intercept_domain(s: &str) -> Result<String> {
                 "is not a valid internationalized domain name".into(),
             ));
         }
+        if d.len() > 253 {
+            return Err(DbError::InvalidArgument(
+                "domain exceeds 253 characters".into(),
+            ));
+        }
         for l in &labels {
+            if l.len() > 63
+                || l.starts_with('-')
+                || l.ends_with('-')
+                || !l
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                return Err(DbError::InvalidArgument(format!(
+                    "has an invalid DNS label: {l}"
+                )));
+            }
             if l.starts_with("xn--") {
                 return Err(DbError::InvalidArgument(format!(
                     "has an invalid punycode label: {l}"
@@ -369,7 +385,10 @@ impl Asset {
 }
 
 fn has_enabled_rule(rules: &[AssetInterceptRule]) -> bool {
-    rules.iter().any(|r| r.enabled)
+    let now = chrono::Utc::now();
+    rules
+        .iter()
+        .any(|r| r.enabled && !r.expires_at.is_some_and(|exp| now >= exp))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -419,6 +438,57 @@ pub struct AssetInterceptHit {
 impl AssetInterceptHit {
     pub fn describe(&self) -> String {
         format!("{} → {}", self.asset.intercept_label(), self.reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allow_rule(pattern: &str, expires_at: Option<chrono::DateTime<chrono::Utc>>) -> AssetInterceptRule {
+        AssetInterceptRule {
+            id: 1,
+            kind: "domain_suffix".into(),
+            pattern: pattern.into(),
+            action: "allow".into(),
+            enabled: true,
+            expires_at,
+            created_at: chrono::Utc::now(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn valid_domain_rejects_punctuation_fallback() {
+        assert_eq!(valid_intercept_domain("Example.COM").unwrap(), "example.com");
+        assert_eq!(
+            valid_intercept_domain("bücher.example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        for bad in [
+            "foo_bar.example",
+            "foo\\bar.example",
+            "exam?ple.com",
+            "a..example.com",
+            "a-.example.com",
+            "a_b",
+        ] {
+            assert!(valid_intercept_domain(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn expired_allow_rule_is_not_active() {
+        let expired = allow_rule(
+            "allowed.example",
+            Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+        );
+        let domains = vec!["other.example.com".to_string()];
+        let d = evaluate_asset_gate(&[], &[expired], &domains, &[], &[]);
+        assert!(d.allowed, "expired allow rule must not deny everything");
+        let active = allow_rule("allowed.example", None);
+        let d = evaluate_asset_gate(&[], &[active], &domains, &[], &[]);
+        assert!(!d.allowed);
     }
 }
 

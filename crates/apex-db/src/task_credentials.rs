@@ -33,7 +33,7 @@ impl TaskCredentialInput {
     pub fn normalize(mut self) -> Result<Self> {
         self.domain = self.domain.trim().to_string();
         self.username = self.username.trim().to_string();
-        self.password = self.password.trim().to_string();
+        // Passwords are used verbatim for authentication: never trim them.
         self.note = self.note.trim().to_string();
         if self.source != "agent" {
             self.source = "user".to_string();
@@ -128,5 +128,36 @@ FROM task_credentials WHERE task_id = $1 ORDER BY id",
             return Err(DbError::NotFound("credential not found".to_string()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_preserves_password_whitespace() {
+        let got = TaskCredentialInput {
+            domain: " app.example.com ".into(),
+            username: " alice ".into(),
+            password: "  spaced password  ".into(),
+            source: "agent".into(),
+            note: " note ".into(),
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(got.domain, "app.example.com");
+        assert_eq!(got.username, "alice");
+        assert_eq!(got.password, "  spaced password  ");
+        assert_eq!(got.note, "note");
+        let blank = TaskCredentialInput {
+            domain: "app.example.com".into(),
+            username: "alice".into(),
+            password: "   ".into(),
+            source: "agent".into(),
+            note: String::new(),
+        }
+        .normalize();
+        assert!(blank.is_ok());
     }
 }

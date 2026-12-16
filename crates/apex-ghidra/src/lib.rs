@@ -144,18 +144,30 @@ impl Client {
             req = req.body(b);
         }
 
-        let resp = tokio::select! {
+        let mut resp = tokio::select! {
             _ = ctx.cancel.cancelled() => return Err(GhidraError::Canceled),
             r = req.send() => r.map_err(|e| GhidraError::Request(e.to_string()))?,
         };
         let status = resp.status().as_u16();
-
-        let bytes = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Err(GhidraError::Canceled),
-            b = resp.bytes() => b.map_err(|e| GhidraError::Read(e.to_string()))?,
-        };
-        if bytes.len() > MAX_RESPONSE_BYTES {
+        if let Some(len) = resp.content_length()
+            && len > MAX_RESPONSE_BYTES as u64
+        {
             return Err(GhidraError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+        }
+
+        // Read the body incrementally instead of buffering an unbounded
+        // `resp.bytes()` response before checking the cap.
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = tokio::select! {
+                _ = ctx.cancel.cancelled() => return Err(GhidraError::Canceled),
+                c = resp.chunk() => c.map_err(|e| GhidraError::Read(e.to_string()))?,
+            };
+            let Some(chunk) = chunk else { break };
+            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(GhidraError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+            }
+            bytes.extend_from_slice(&chunk);
         }
         if !(200..=299).contains(&status) {
             return Err(GhidraError::HttpStatus {

@@ -9,25 +9,26 @@
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::net::IpAddr;
+use std::path::Component;
 use std::sync::Arc;
 use std::time::Duration;
 
 use apex_agent::bbot_ingest_tool::{BBOT_MAX_LINE_BYTES, read_bbot_jsonl};
-use apex_agent::core::{
-    ApexAssetInputItem, ApexEgressPolicy, is_never_allowed_ip, valid_intercept_domain,
-};
+use apex_agent::core::{ApexAssetInputItem, ApexEgressPolicy};
 use apex_agent::discovery_gate::{DiscoveryArtifact, discovery_coverage_fact_payload};
 use apex_agent::hypothesis::decode_hypothesis_payload;
 use apex_agent::knowledge_tool::knowledge_lookup_run;
 use apex_agent::scan_ingest::{ApexScanIngest, SCAN_NOTABLE_MAX, read_ffuf_json, read_json_lines, read_nmap_xml};
-use apex_agent::scan_ingest_tool::{SCAN_MAX_FILE_BYTES, open_scan_output};
+use apex_agent::scan_ingest_tool::{SCAN_MAX_FILE_BYTES, open_scan_output, open_scan_output_in_base};
 use apex_agent::task_brief::{LeaseStatus, TASK_BRIEF_RECENT_CAP, TaskBrief, trunc_output};
 use apex_agent::tools::{clamp_tool_limit, parse_id, parse_id_list};
 use apex_agent::tools_ghidra::{
-    base_name, clamp_non_negative, clamp_page, clip_tool_json, validate_ghidra_filter,
+    GHIDRA_POLL_TIMEOUT, base_name, clamp_non_negative, clamp_page, clip_tool_json,
+    validate_ghidra_filter,
 };
 use apex_agent::tools_insert::{asset_input_label, asset_intercept_candidates, parse_asset_input_item, split_lines};
-use apex_db::asset_intercept_match::evaluate_asset_gate;
+use apex_db::asset_intercept::AssetInterceptRule;
+use apex_db::asset_intercept_match::{evaluate_asset_gate, valid_intercept_domain};
 use apex_db::assets::{
     Asset, UpsertAppReq, UpsertEndpointReq, UpsertHTTPServiceReq, UpsertIPReq,
     UpsertOtherServiceReq, UpsertRootDomainReq, UpsertSubdomainReq,
@@ -38,15 +39,39 @@ use apex_db::constants::{
 use apex_db::coverage_ledger::CoverageEntry;
 use apex_db::exploration::Node;
 use apex_db::task_credentials::TaskCredentialInput;
+use apex_sandbox::policy::is_never_allowed_ip;
 use apex_support::harness::CoreTool;
 use apex_support::llm::Context;
 use serde_json::{Map, Value, json};
+use url::Url;
 
 use crate::agent_tools::{FnTool, ToolCtx, compact_node, pretty, s_of, spec};
 use crate::ask_operator::{
     ASK_OPERATOR_DELIVERED, ask_operator_activity, ask_operator_text, goal_targets,
     stage_ask_operator_image, target_derived_hosts,
 };
+
+const MAX_LIST_ASSETS_IDS: usize = 100;
+const MAX_INSERT_ASSETS_BATCH: usize = 1000;
+const MAX_SCOPE_BATCH: usize = 200;
+const MAX_SCOPE_KIND_BYTES: usize = 32;
+const MAX_SCOPE_VALUE_BYTES: usize = 2048;
+const MAX_COMPANY_SCOPE_LINES: usize = 1000;
+const MAX_ASK_OPERATOR_QUESTION_BYTES: usize = 8192;
+const MAX_RUN_PATH_BYTES: usize = 4096;
+const MAX_TRACE_QUERY_BYTES: usize = 512;
+const MAX_KNOWLEDGE_SOURCE_BYTES: usize = 32;
+const MAX_SEARCH_BYTES: usize = 256;
+const MAX_DSL_BYTES: usize = 1000;
+const MAX_BATCH_CONTROL_ITEMS: usize = 100;
+const MAX_CRED_DOMAIN_BYTES: usize = 253;
+const MAX_CRED_USER_BYTES: usize = 512;
+const MAX_CRED_PASS_BYTES: usize = 4096;
+const MAX_CRED_NOTE_BYTES: usize = 2000;
+
+fn redact_err(msg: impl AsRef<str>) -> String {
+    apex_guard::redact_str(msg.as_ref())
+}
 
 fn tool_json(v: &Value) -> Result<String, String> {
     Ok(pretty(v))
@@ -66,18 +91,15 @@ fn require_exp(c: &ToolCtx, tool: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn check_intercept_gate(
+async fn load_intercept_gate_rules(
     c: &ToolCtx,
-    domains: &[String],
-    ips: &[String],
-    urls: &[String],
-) -> Result<(bool, String), String> {
+) -> Result<(Vec<AssetInterceptRule>, Vec<AssetInterceptRule>), String> {
     let mut block_rules = c
         .env
         .db
         .list_asset_intercept_rules()
         .await
-        .map_err(|e| format!("asset intercept rules are unavailable: {e}"))?;
+        .map_err(|e| format!("asset intercept rules are unavailable: {}", redact_err(e.to_string())))?;
     let mut allow_rules = Vec::new();
     if c.task_id > 0 {
         let (tb, ta) = c
@@ -86,10 +108,20 @@ async fn check_intercept_gate(
             .assets()
             .task_intercept_rules_split(c.task_id)
             .await
-            .map_err(|e| format!("task intercept rules are unavailable: {e}"))?;
+            .map_err(|e| format!("task intercept rules are unavailable: {}", redact_err(e.to_string())))?;
         block_rules.extend(tb);
         allow_rules = ta;
     }
+    Ok((block_rules, allow_rules))
+}
+
+async fn check_intercept_gate(
+    c: &ToolCtx,
+    domains: &[String],
+    ips: &[String],
+    urls: &[String],
+) -> Result<(bool, String), String> {
+    let (block_rules, allow_rules) = load_intercept_gate_rules(c).await?;
     let decision = evaluate_asset_gate(&block_rules, &allow_rules, domains, ips, urls);
     Ok((decision.allowed, decision.reason))
 }
@@ -110,7 +142,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "subdomain" => {
             store
@@ -122,7 +154,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "ip" => {
             let ports = item
@@ -141,7 +173,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "app" => {
             store
@@ -155,7 +187,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "http_service" => {
             store
@@ -171,7 +203,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "other_service" | "service" if item.url.trim().is_empty() => {
             store
@@ -184,7 +216,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "service" => {
             store
@@ -200,7 +232,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         "endpoint" => {
             store
@@ -212,7 +244,7 @@ async fn insert_single_asset(
                     task_id,
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
         }
         other => {
             return Err(format!("unsupported asset type {other:?}"));
@@ -225,18 +257,19 @@ async fn insert_single_asset(
 }
 
 async fn insert_asset_items(c: &ToolCtx, items: &[ApexAssetInputItem]) -> Result<Value, String> {
+    let (block_rules, allow_rules) = load_intercept_gate_rules(c).await?;
     let mut results = Vec::new();
     let mut errs = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let (domains, ips, urls) = asset_intercept_candidates(item);
-        let (allowed, reason) = check_intercept_gate(c, &domains, &ips, &urls).await?;
-        if !allowed {
+        let decision = evaluate_asset_gate(&block_rules, &allow_rules, &domains, &ips, &urls);
+        if !decision.allowed {
             errs.push(json!({
                 "index": i,
                 "error": format!(
                     "asset {} blocked by intercept rule ({}): insertion forbidden",
                     asset_input_label(item),
-                    reason
+                    decision.reason
                 ),
             }));
             continue;
@@ -249,7 +282,7 @@ async fn insert_asset_items(c: &ToolCtx, items: &[ApexAssetInputItem]) -> Result
             })),
             Err(e) => errs.push(json!({
                 "index": i,
-                "error": e,
+                "error": redact_err(e),
             })),
         }
     }
@@ -272,13 +305,16 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
             Box::pin(async move {
                 let id = parse_id(input.get("id"));
                 let ids = parse_id_list(input.get("ids"));
+                if ids.len() > MAX_LIST_ASSETS_IDS {
+                    return Err(format!("ids must contain at most {MAX_LIST_ASSETS_IDS} entries"));
+                }
                 let store = c.env.db.assets();
                 if id > 0 {
-                    let assets = store.get_by_ids(&[id]).await.map_err(|e| e.to_string())?;
+                    let assets = store.get_by_ids(&[id]).await.map_err(|e| redact_err(e.to_string()))?;
                     return tool_json(&json!({ "count": assets.len(), "assets": assets }));
                 }
                 if !ids.is_empty() {
-                    let assets = store.get_by_ids(&ids).await.map_err(|e| e.to_string())?;
+                    let assets = store.get_by_ids(&ids).await.map_err(|e| redact_err(e.to_string()))?;
                     return tool_json(&json!({ "count": assets.len(), "assets": assets }));
                 }
 
@@ -286,7 +322,13 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
                 if dsl.is_empty() {
                     dsl = s_of(&input, "q");
                 }
+                if dsl.len() > MAX_DSL_BYTES {
+                    return Err(format!("dsl must be at most {MAX_DSL_BYTES} bytes"));
+                }
                 let typ = s_of(&input, "type");
+                if typ.len() > 64 {
+                    return Err("type must be at most 64 bytes".into());
+                }
                 let company_id = parse_id(input.get("company_id"));
                 let task_id = parse_id(input.get("task_id"));
                 let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(10).clamp(1, 100);
@@ -303,41 +345,41 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
                     let rows = store
                         .query_dsl_for_company(&dsl, &typ, task_id, company_id, limit, offset)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let cnt = store
                         .count_dsl_for_company(&dsl, &typ, task_id, company_id)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     (rows, cnt)
                 } else if task_id > 0 {
                     let rows = store
                         .query_by_task(task_id, &typ, limit, offset)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let cnt = store
                         .count_by_task(task_id, &typ)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     (rows, cnt)
                 } else if company_id > 0 {
                     let rows = store
                         .query_by_company(company_id, &typ, limit, offset)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let cnt = store
                         .count_by_company(company_id, &typ)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     (rows, cnt)
                 } else {
                     let rows = store
                         .query_by_type(&typ, limit, offset)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let cnt = store
                         .count_by_type(&typ)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     (rows, cnt)
                 };
                 tool_json(&json!({ "count": assets.len(), "total": total, "assets": assets }))
@@ -350,13 +392,16 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
             let c = c.clone();
             Box::pin(async move {
                 let q = s_of(&input, "search").to_ascii_lowercase();
+                if q.len() > MAX_SEARCH_BYTES {
+                    return Err(format!("search must be at most {MAX_SEARCH_BYTES} bytes"));
+                }
                 let list = c
                     .env
                     .db
                     .companies()
                     .list_companies()
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let filtered: Vec<_> = list
                     .into_iter()
                     .filter(|co| q.is_empty() || co.company.name.to_ascii_lowercase().contains(&q))
@@ -371,24 +416,44 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
             let c = c2.clone();
             Box::pin(async move {
                 let company = s_of(&input, "company");
-                if company.is_empty() {
-                    return Err("company must not be empty".into());
+                if company.is_empty() || company.len() > 256 {
+                    return Err("company must be 1-256 bytes".into());
                 }
                 let lines = split_lines(&s_of(&input, "scope"));
                 if lines.is_empty() {
                     return Err("scope must contain at least one entry".into());
                 }
+                if lines.len() > MAX_COMPANY_SCOPE_LINES {
+                    return Err(format!(
+                        "scope must contain at most {MAX_COMPANY_SCOPE_LINES} entries"
+                    ));
+                }
                 let reason = s_of(&input, "reason");
+                if reason.is_empty() || reason.len() > 2000 {
+                    return Err("reason is required (1-2000 bytes)".into());
+                }
                 let logo = s_of(&input, "logo");
+                if !logo.is_empty() {
+                    if logo.len() > 2048 {
+                        return Err("logo URL must be at most 2048 bytes".into());
+                    }
+                    let u = Url::parse(&logo).map_err(|_| "logo must be a valid http/https URL".to_string())?;
+                    if !matches!(u.scheme(), "http" | "https")
+                        || !u.username().is_empty()
+                        || u.password().is_some()
+                    {
+                        return Err("logo must be an http/https URL without credentials".into());
+                    }
+                }
                 let cs = c.env.db.companies();
                 let (company_id, created) = cs
                     .upsert_company(&company, &logo)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let report = cs
                     .add_scope(company_id, &lines, &reason, false)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 tool_json(&json!({
                     "company_id": company_id,
                     "created": created,
@@ -405,11 +470,20 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
             Box::pin(async move {
                 require_task(&c, "add_task_scope")?;
                 let reason = s_of(&input, "reason");
+                if reason.is_empty()
+                    || reason.len() > 2000
+                    || reason.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                {
+                    return Err("reason is required (1-2000 bytes, no control characters)".into());
+                }
                 let entries = input.get("entries").and_then(Value::as_array).cloned();
                 let items: Vec<Value> = match entries {
                     Some(arr) if !arr.is_empty() => arr,
                     _ => vec![input.clone()],
                 };
+                if items.len() > MAX_SCOPE_BATCH {
+                    return Err(format!("entries must contain at most {MAX_SCOPE_BATCH} items"));
+                }
                 let store = c.env.db.assets();
                 let mut added = Vec::new();
                 for e in items {
@@ -418,10 +492,19 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
                     if kind.is_empty() || value.is_empty() {
                         return Err("each scope entry requires kind and value".into());
                     }
+                    if kind.len() > MAX_SCOPE_KIND_BYTES
+                        || value.len() > MAX_SCOPE_VALUE_BYTES
+                        || kind.chars().any(char::is_control)
+                        || value.chars().any(char::is_control)
+                    {
+                        return Err(format!(
+                            "scope entry kind must be at most {MAX_SCOPE_KIND_BYTES} bytes and value at most {MAX_SCOPE_VALUE_BYTES} bytes, without control characters"
+                        ));
+                    }
                     let sc = store
                         .add_agent_scope(c.task_id, kind, value, &reason, "agent")
                         .await
-                        .map_err(|err| err.to_string())?;
+                        .map_err(|err| redact_err(err.to_string()))?;
                     added.push(json!({
                         "id": sc.id,
                         "task_id": sc.task_id,
@@ -448,13 +531,16 @@ pub(crate) fn asset_scope_tools(c: &ToolCtx, allow_mutations: bool) -> Vec<Arc<d
                     .clamp(1, 100);
                 let offset = (page - 1) * page_size;
                 let typ = s_of(&input, "type");
+                if typ.len() > 64 {
+                    return Err("type must be at most 64 bytes".into());
+                }
                 let (assets, total) = c
                     .env
                     .db
                     .assets()
                     .list_untested_assets_with_sources(c.task_id, &typ, page_size, offset)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 tool_json(&json!({
                     "assets": assets,
                     "total": total,
@@ -476,6 +562,11 @@ pub(crate) fn insert_assets_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                 .get("assets")
                 .and_then(Value::as_array)
                 .ok_or_else(|| "invalid input: assets array is required".to_string())?;
+            if arr.len() > MAX_INSERT_ASSETS_BATCH {
+                return Err(format!(
+                    "assets batch exceeds maximum of {MAX_INSERT_ASSETS_BATCH} items"
+                ));
+            }
             let items: Vec<ApexAssetInputItem> = arr.iter().map(parse_asset_input_item).collect();
             let res = insert_asset_items(&c, &items).await?;
             tool_json(&res)
@@ -494,10 +585,10 @@ pub(crate) fn task_brief_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
         Box::pin(async move {
             require_exp(&c, "task_brief")?;
             let st = c.store();
-            let goals = st.list_by_kind(KIND_GOAL, 200).await.map_err(|e| e.to_string())?;
-            let intents = st.list_by_kind(KIND_INTENT, 200).await.map_err(|e| e.to_string())?;
-            let facts = st.list_by_kind(KIND_FACT, 200).await.map_err(|e| e.to_string())?;
-            let findings = st.list_by_kind_page(KIND_FINDING, 0, TASK_BRIEF_RECENT_CAP as i64).await.map_err(|e| e.to_string())?.0;
+            let goals = st.list_by_kind(KIND_GOAL, 200).await.map_err(|e| redact_err(e.to_string()))?;
+            let intents = st.list_by_kind(KIND_INTENT, 200).await.map_err(|e| redact_err(e.to_string()))?;
+            let facts = st.list_by_kind(KIND_FACT, 200).await.map_err(|e| redact_err(e.to_string()))?;
+            let findings = st.list_by_kind_page(KIND_FINDING, 0, TASK_BRIEF_RECENT_CAP as i64).await.map_err(|e| redact_err(e.to_string()))?.0;
 
             let mut brief = TaskBrief::default();
             for g in goals {
@@ -584,6 +675,9 @@ pub(crate) fn lease_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             let c = c.clone();
             Box::pin(async move {
                 let host = s_of(&input, "host");
+                if host.len() > 253 {
+                    return Err("host must be at most 253 bytes".into());
+                }
                 let enabled = apex_intercept::stateful_guard_enabled();
                 let ttl_seconds = c.env.stateful_guard.effective_ttl().as_secs() as i64;
                 let leases = c.env.stateful_guard.lease_statuses(&c.task_id.to_string(), &host);
@@ -597,30 +691,33 @@ pub(crate) fn lease_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     }
     {
         let c = c.clone();
-        out.push(FnTool::build(spec("wait_for_lease"), move |input| {
+        out.push(FnTool::build_ctx(spec("wait_for_lease"), move |ctx, input| {
             let c = c.clone();
             Box::pin(async move {
                 let host = s_of(&input, "host");
-                if host.is_empty() {
-                    return Err("host is required".into());
+                if host.is_empty() || host.len() > 253 {
+                    return Err("host is required (1-253 bytes)".into());
+                }
+                if ctx.is_cancelled() {
+                    return Err("cancelled".into());
                 }
                 let max_wait_s = input
                     .get("max_wait_s")
                     .and_then(Value::as_i64)
                     .unwrap_or(120)
                     .clamp(1, 300);
-                let res = c
-                    .env
-                    .stateful_guard
-                    .wait_for_mutation_lease(
-                        &c.task_id.to_string(),
+                let task_key = c.task_id.to_string();
+                let res = tokio::select! {
+                    _ = ctx.cancel.cancelled() => return Err("cancelled".into()),
+                    r = c.env.stateful_guard.wait_for_mutation_lease(
+                        &task_key,
                         &host,
                         c.intent_id,
                         Duration::from_secs(max_wait_s as u64),
                         Duration::from_secs(2),
-                    )
-                    .await;
-                let val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+                    ) => r,
+                };
+                let val = serde_json::to_value(res).map_err(|e| redact_err(e.to_string()))?;
                 tool_json(&val)
             })
         }));
@@ -638,7 +735,7 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                 require_exp(&c, "get_intent_context")?;
                 let st = c.store();
                 let node = if c.intent_id > 0 {
-                    st.get_node(c.intent_id).await.map_err(|e| e.to_string())?
+                    st.get_node(c.intent_id).await.map_err(|e| redact_err(e.to_string()))?
                 } else {
                     None
                 };
@@ -646,7 +743,7 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                     let (ref_ids, _, _) = st
                         .intent_reference_ids(c.intent_id, 0, 50)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let mut items = Vec::with_capacity(ref_ids.len());
                     for id in ref_ids {
                         if let Ok(Some(n)) = st.get_node_with_sources(id).await {
@@ -736,7 +833,7 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                             },
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     return tool_json(&json!({
                         "recorded": 1,
                         "surface": surface,
@@ -748,9 +845,17 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                 if asset_ids.is_empty() {
                     return Err("provide either surface+risk_area+outcome or asset_ids".into());
                 }
-                let assets = store.get_by_ids(&asset_ids).await.map_err(|e| e.to_string())?;
+                if asset_ids.len() > MAX_LIST_ASSETS_IDS {
+                    return Err(format!(
+                        "asset_ids must contain at most {MAX_LIST_ASSETS_IDS} entries"
+                    ));
+                }
+                let assets = store
+                    .get_by_ids_in_scope(c.task_id, &asset_ids)
+                    .await
+                    .map_err(|e| redact_err(e.to_string()))?;
                 if assets.is_empty() {
-                    return Err("none of the specified asset_ids were found".into());
+                    return Err("none of the specified asset_ids were found in task scope".into());
                 }
                 if risk_area.is_empty() {
                     risk_area = "general".to_string();
@@ -783,7 +888,7 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                             },
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     count += 1;
                 }
                 tool_json(&json!({ "recorded": count }))
@@ -796,21 +901,51 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
             let c = c.clone();
             Box::pin(async move {
                 require_task(&c, "save_task_credential")?;
+                let domain = s_of(&input, "domain");
+                let username = s_of(&input, "username");
+                // Preserve the exact password bytes: whitespace is significant.
+                let password = input
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let note = s_of(&input, "note");
+                if domain.is_empty()
+                    || domain.len() > MAX_CRED_DOMAIN_BYTES
+                    || domain.chars().any(char::is_control)
+                {
+                    return Err("domain is required (1-253 bytes, no control characters)".into());
+                }
+                if username.is_empty()
+                    || username.len() > MAX_CRED_USER_BYTES
+                    || username.chars().any(char::is_control)
+                {
+                    return Err("username is required (1-512 bytes, no control characters)".into());
+                }
+                if password.is_empty() || password.len() > MAX_CRED_PASS_BYTES || password.contains('\0') {
+                    return Err("password is required (1-4096 bytes)".into());
+                }
+                if note.len() > MAX_CRED_NOTE_BYTES || note.contains('\0') {
+                    return Err("note must be at most 2000 bytes".into());
+                }
                 let cred = c
                     .env
                     .db
                     .upsert_task_credential(
                         c.task_id,
                         TaskCredentialInput {
-                            domain: s_of(&input, "domain"),
-                            username: s_of(&input, "username"),
-                            password: s_of(&input, "password"),
+                            domain,
+                            username,
+                            password: password.clone(),
                             source: "agent".to_string(),
-                            note: s_of(&input, "note"),
+                            note,
                         },
                     )
                     .await
-                    .map_err(|e| format!("save_task_credential failed: {e}"))?;
+                    .map_err(|e| {
+                        let scrubbed = e.to_string().replace(&password, "[REDACTED]");
+                        format!("save_task_credential failed: {}", redact_err(scrubbed))
+                    })?;
                 tool_json(&json!({
                     "id": cred.id,
                     "domain": cred.domain,
@@ -832,8 +967,21 @@ pub(crate) fn worker_context_and_cred_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool
                     .db
                     .task_credentials(c.task_id)
                     .await
-                    .map_err(|e| format!("list_task_credentials failed: {e}"))?;
-                tool_json(&json!({ "credentials": creds }))
+                    .map_err(|e| format!("list_task_credentials failed: {}", redact_err(e.to_string())))?;
+                let out_creds: Vec<Value> = creds
+                    .into_iter()
+                    .map(|cred| {
+                        json!({
+                            "id": cred.id,
+                            "domain": cred.domain,
+                            "username": cred.username,
+                            "password": cred.password,
+                            "source": cred.source,
+                            "note": cred.note,
+                        })
+                    })
+                    .collect();
+                tool_json(&json!({ "credentials": out_creds }))
             })
         }));
     }
@@ -856,7 +1004,15 @@ pub(crate) fn network_access_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
     FnTool::build(spec("network_access"), move |input| {
         let c = c.clone();
         Box::pin(async move {
-            let host_raw = input.get("host").and_then(Value::as_str).unwrap_or("");
+            let Some(obj) = input.as_object() else {
+                return Err("NETWORK_INVALID_INPUT: expected one JSON object".into());
+            };
+            for k in obj.keys() {
+                if k != "host" && k != "reason" {
+                    return Err(format!("NETWORK_INVALID_INPUT: unknown field {k}"));
+                }
+            }
+            let host_raw = obj.get("host").and_then(Value::as_str).unwrap_or("");
             let reason = s_of(&input, "reason");
             let canonical = if let Ok(ip) = host_raw.trim().parse::<IpAddr>() {
                 ip.to_string()
@@ -870,6 +1026,7 @@ pub(crate) fn network_access_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                 || host_raw.contains(['/', '@', '*', '%', '[', ']'])
                 || reason.is_empty()
                 || reason.len() > 2000
+                || reason.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
             {
                 return Err(
                     "NETWORK_INVALID_INPUT: provide a DNS hostname or literal IP and a reason (1-2000 bytes); no URL, port, wildcard or CIDR"
@@ -889,6 +1046,14 @@ pub(crate) fn network_access_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                 result.insert(
                     "next_action".into(),
                     json!("runner hard-deny policy blocks this address even with operator scope approval; do not request approval, retry or bypass the policy"),
+                );
+                return tool_json(&Value::Object(result));
+            }
+            if canonical == "localhost" || canonical.ends_with(".localhost") {
+                result.insert("status".into(), json!("denied"));
+                result.insert(
+                    "next_action".into(),
+                    json!("runner hard-deny policy blocks loopback hostnames even with operator scope approval; do not request approval, retry or bypass the policy"),
                 );
                 return tool_json(&Value::Object(result));
             }
@@ -917,7 +1082,7 @@ pub(crate) fn network_access_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                 .db
                 .task_egress_grants(c.task_id)
                 .await
-                .map_err(|e| format!("NETWORK_POLICY_UNAVAILABLE: {e}"))?;
+                .map_err(|e| format!("NETWORK_POLICY_UNAVAILABLE: {}", redact_err(e.to_string())))?;
             let mut scope_domains = Vec::new();
             let mut scope_cidrs = Vec::new();
             for g in grants {
@@ -960,7 +1125,12 @@ pub(crate) fn network_access_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                     "agent",
                 )
                 .await
-                .map_err(|e| format!("NETWORK_POLICY_UNAVAILABLE: cannot record request: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "NETWORK_POLICY_UNAVAILABLE: cannot record request: {}",
+                        redact_err(e.to_string())
+                    )
+                })?;
             result.insert("status".into(), json!("approval_pending"));
             result.insert(
                 "approval_location".into(),
@@ -985,6 +1155,26 @@ pub(crate) fn ask_operator_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
             if question.is_empty() {
                 return Err("question is required".into());
             }
+            if question.len() > MAX_ASK_OPERATOR_QUESTION_BYTES
+                || question
+                    .chars()
+                    .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            {
+                return Err(format!(
+                    "question must be at most {MAX_ASK_OPERATOR_QUESTION_BYTES} bytes without control characters"
+                ));
+            }
+            let image_path = input
+                .get("image_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(ref raw_path) = image_path
+                && (raw_path.len() > MAX_RUN_PATH_BYTES || raw_path.contains('\0'))
+            {
+                return Err("invalid image_path".into());
+            }
             let rt = c
                 .env
                 .runtime
@@ -995,15 +1185,17 @@ pub(crate) fn ask_operator_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
                 .db
                 .get_task(c.task_id)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| redact_err(e.to_string()))?
                 .ok_or_else(|| format!("task {} not found", c.task_id))?;
-            let att = if let Some(raw_path) = input
-                .get("image_path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                stage_ask_operator_image(&c.env.data_dir, c.task_id, c.intent_id, raw_path)?
+            let att = if let Some(raw_path) = image_path {
+                let data_dir = c.env.data_dir.clone();
+                let task_id = c.task_id;
+                let intent_id = c.intent_id;
+                tokio::task::spawn_blocking(move || {
+                    stage_ask_operator_image(&data_dir, task_id, intent_id, &raw_path)
+                })
+                .await
+                .map_err(|e| format!("ask_operator staging join error: {e}"))??
             } else {
                 Vec::new()
             };
@@ -1015,11 +1207,18 @@ pub(crate) fn ask_operator_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
             act.worker = c.worker.clone();
             rt.emit_activity(&task, act).await;
             if c.intent_id > 0 {
-                let _ = rt.engine.control_work_with_cause(
-                    c.intent_id,
-                    "pause",
-                    Some(apex_agent::cancelcause::abort_operator_handoff()),
-                );
+                rt.engine
+                    .control_work_with_cause(
+                        c.intent_id,
+                        "pause",
+                        Some(apex_agent::cancelcause::abort_operator_handoff()),
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "question delivered to the operator, but pausing this intent failed: {}",
+                            redact_err(e)
+                        )
+                    })?;
             }
             Ok(ASK_OPERATOR_DELIVERED.to_string())
         })
@@ -1040,10 +1239,22 @@ pub(crate) fn trace_and_knowledge_tools(
     {
         out.push(FnTool::build(spec("knowledge_lookup"), move |input| {
             Box::pin(async move {
+                let source = s_of(&input, "source");
+                if source.is_empty() || source.len() > MAX_KNOWLEDGE_SOURCE_BYTES {
+                    return Err(format!(
+                        "source is required (1-{MAX_KNOWLEDGE_SOURCE_BYTES} bytes)"
+                    ));
+                }
+                let query = s_of(&input, "query");
+                if query.is_empty() || query.len() > MAX_TRACE_QUERY_BYTES {
+                    return Err(format!(
+                        "query is required (1-{MAX_TRACE_QUERY_BYTES} bytes)"
+                    ));
+                }
                 let res = tokio::task::spawn_blocking(move || knowledge_lookup_run(input, None))
                     .await
                     .map_err(|e| format!("knowledge_lookup join error: {e}"))?
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 if res.is_error {
                     Err(res.flatten().to_string())
                 } else {
@@ -1064,14 +1275,14 @@ pub(crate) fn trace_and_knowledge_tools(
                 }
                 let st = c.store();
                 let mut found: Option<(Node, i64, apex_db::exploration::ExplorationStore<'_>)> = None;
-                if let Some(n) = st.get_node(id).await.map_err(|e| e.to_string())?
+                if let Some(n) = st.get_node(id).await.map_err(|e| redact_err(e.to_string()))?
                     && n.kind == KIND_DIGEST
                 {
                     found = Some((n, 0, st));
                 } else {
-                    let srcs = st.direct_source_stores().await.map_err(|e| e.to_string())?;
+                    let srcs = st.direct_source_stores().await.map_err(|e| redact_err(e.to_string()))?;
                     for src in srcs {
-                        if let Some(n) = src.store.get_node(id).await.map_err(|e| e.to_string())?
+                        if let Some(n) = src.store.get_node(id).await.map_err(|e| redact_err(e.to_string()))?
                             && n.kind == KIND_DIGEST
                         {
                             found = Some((n, src.task.task_id, src.store));
@@ -1085,7 +1296,7 @@ pub(crate) fn trace_and_knowledge_tools(
                 let member_ids = owner_store
                     .digest_members(digest.id)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let mut members = Vec::with_capacity(member_ids.len());
                 for mid in member_ids {
                     if let Ok(Some(m)) = owner_store.get_node(mid).await {
@@ -1099,10 +1310,10 @@ pub(crate) fn trace_and_knowledge_tools(
                     "body": s_of(&digest.payload, "body"),
                     "members": members,
                 });
-                if src_task_id > 0 {
-                    out.as_object_mut()
-                        .expect("json object")
-                        .insert("source_task_id".into(), json!(src_task_id));
+                if src_task_id > 0
+                    && let Some(obj) = out.as_object_mut()
+                {
+                    obj.insert("source_task_id".into(), json!(src_task_id));
                 }
                 tool_json(&out)
             })
@@ -1122,7 +1333,7 @@ pub(crate) fn trace_and_knowledge_tools(
                 let acts = st
                     .activity_trace_with_sources(id, 200)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let pick = acts
                     .into_iter()
                     .rev()
@@ -1153,14 +1364,30 @@ pub(crate) fn trace_and_knowledge_tools(
                 if id <= 0 {
                     return Err("intent_id is required".into());
                 }
-                let target_exp = if let Some(tid) = Some(parse_id(input.get("task_id"))).filter(|&v| v > 0) {
+                let requested_tid = parse_id(input.get("task_id"));
+                let target_exp = if c.exp_id > 0 || c.task_id > 0 {
+                    if requested_tid > 0 && requested_tid != c.task_id {
+                        return Err(
+                            "cross-task access denied: get_worker_trace is scoped to the current task"
+                                .into(),
+                        );
+                    }
+                    require_exp(&c, "get_worker_trace")?;
+                    c.exp_id
+                } else if requested_tid > 0 {
+                    if matches!(c.worker.as_str(), "worker" | "pentest") {
+                        return Err(
+                            "cross-task access denied: get_worker_trace is scoped to the current task"
+                                .into(),
+                        );
+                    }
                     let task = c
                         .env
                         .db
-                        .get_task(tid)
+                        .get_task(requested_tid)
                         .await
-                        .map_err(|e| e.to_string())?
-                        .ok_or_else(|| format!("task {tid} not found"))?;
+                        .map_err(|e| redact_err(e.to_string()))?
+                        .ok_or_else(|| format!("task {requested_tid} not found"))?;
                     task.exploration_id
                 } else {
                     require_exp(&c, "get_worker_trace")?;
@@ -1172,6 +1399,9 @@ pub(crate) fn trace_and_knowledge_tools(
                 let st = c.env.db.exploration(target_exp);
                 let step_ids = parse_id_list(input.get("step_ids"));
                 let q = s_of(&input, "q");
+                if q.len() > MAX_TRACE_QUERY_BYTES {
+                    return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+                }
                 let limit = clamp_tool_limit(
                     input.get("limit").and_then(Value::as_i64).unwrap_or(50),
                     50,
@@ -1181,7 +1411,7 @@ pub(crate) fn trace_and_knowledge_tools(
                     let acts = st
                         .activity_by_ids_with_sources(&capped)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     let steps: Vec<Value> = acts
                         .into_iter()
                         .filter(|a| a.node_id == Some(id))
@@ -1200,21 +1430,22 @@ pub(crate) fn trace_and_knowledge_tools(
                 let acts = if q.is_empty() {
                     st.activity_trace_with_sources(id, limit)
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| redact_err(e.to_string()))?
                 } else {
                     st.activity_trace_search_with_sources(id, &q, limit)
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| redact_err(e.to_string()))?
                 };
                 let steps: Vec<Value> = acts
                     .into_iter()
                     .map(|a| {
+                        let first = a.summary.lines().next().unwrap_or("");
                         json!({
                             "step_id": a.id,
                             "kind": a.kind,
                             "worker": a.worker,
                             "is_error": a.is_error,
-                            "summary": a.summary.lines().next().unwrap_or(""),
+                            "summary": trunc_output(first, 200),
                         })
                     })
                     .collect();
@@ -1232,6 +1463,9 @@ pub(crate) fn trace_and_knowledge_tools(
                 if q.is_empty() {
                     return Err("q is required".into());
                 }
+                if q.len() > MAX_TRACE_QUERY_BYTES {
+                    return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+                }
                 let limit = clamp_tool_limit(
                     input.get("limit").and_then(Value::as_i64).unwrap_or(100),
                     100,
@@ -1240,17 +1474,18 @@ pub(crate) fn trace_and_knowledge_tools(
                     .store()
                     .activity_trace_search_all_with_sources(c.intent_id, &q, limit)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let hits: Vec<Value> = acts
                     .into_iter()
                     .map(|a| {
+                        let first = a.summary.lines().next().unwrap_or("");
                         json!({
                             "intent_id": a.node_id.unwrap_or(0),
                             "step_id": a.id,
                             "worker": a.worker,
                             "kind": a.kind,
                             "is_error": a.is_error,
-                            "summary": a.summary.lines().next().unwrap_or(""),
+                            "summary": trunc_output(first, 200),
                         })
                     })
                     .collect();
@@ -1269,11 +1504,14 @@ pub(crate) fn trace_and_knowledge_tools(
                     50,
                 );
                 let q = s_of(&input, "q").to_ascii_lowercase();
+                if q.len() > MAX_TRACE_QUERY_BYTES {
+                    return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+                }
                 let all = c
                     .store()
                     .list_by_kind_with_sources(KIND_INTENT, 500)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let mut works = Vec::new();
                 for n in all {
                     if !matches!(
@@ -1315,7 +1553,7 @@ async fn ensure_task_intent(c: &ToolCtx, id: i64, tool: &str) -> Result<Node, St
         .store()
         .get_node(id)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| redact_err(e.to_string()))?
         .ok_or_else(|| format!("intent {id} not found in this task"))?;
     if n.kind != KIND_INTENT {
         return Err(format!("node {id} is not an intent"));
@@ -1363,7 +1601,7 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     let existing = st
                         .get_node(id)
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| redact_err(e.to_string()))?
                         .ok_or_else(|| format!("hypothesis {id} not found"))?;
                     if existing.kind != KIND_FACT || s_of(&existing.payload, "subtype") != "hypothesis" {
                         return Err(format!("node {id} is not a hypothesis"));
@@ -1399,10 +1637,10 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     }
                     st.update_node_payload(id, &Value::Object(payload))
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     st.set_node_state(id, node_state)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     return tool_json(&json!({ "id": id, "state": node_state, "status": status }));
                 }
 
@@ -1420,7 +1658,7 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                 let nid = st
                     .add_node(KIND_FACT, &Value::Object(payload), 5, node_state, &c.worker, &[])
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 tool_json(&json!({ "id": nid, "state": node_state, "status": status }))
             })
         }));
@@ -1440,6 +1678,9 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                 if status.is_empty() {
                     status = "held".to_string();
                 }
+                if !matches!(status.as_str(), "held" | "required" | "closed") {
+                    return Err("status must be held, required or closed".into());
+                }
                 let close_reason = s_of(&input, "close_reason");
                 if status == "closed" && close_reason.is_empty() {
                     return Err("close_reason is required when status=closed".into());
@@ -1455,6 +1696,25 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                     .unwrap_or_default();
+                for (name, len) in [
+                    ("proving_ids", proving_ids.len()),
+                    ("asset_ids", asset_ids.len()),
+                    ("traffic_refs", traffic_refs.len()),
+                ] {
+                    if len > MAX_LIST_ASSETS_IDS {
+                        return Err(format!(
+                            "{name} must contain at most {MAX_LIST_ASSETS_IDS} entries"
+                        ));
+                    }
+                }
+                if traffic_refs
+                    .iter()
+                    .any(|r| r.len() > MAX_SCOPE_VALUE_BYTES || r.contains('\0'))
+                {
+                    return Err(format!(
+                        "each traffic_ref must be at most {MAX_SCOPE_VALUE_BYTES} bytes without NUL"
+                    ));
+                }
 
                 let summary = if holder.is_empty() {
                     format!("{status}: {verb} {object}")
@@ -1492,7 +1752,7 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                 let id = st
                     .add_node(KIND_FACT, &Value::Object(payload), 5, state, &c.worker, &asset_ids)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 for pid in proving_ids {
                     let _ = st.link(id, REL_DERIVED_FROM, pid).await;
                 }
@@ -1512,11 +1772,14 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     ids.push(wait_id);
                 }
                 let reason = s_of(&input, "reason");
+                if reason.is_empty() || reason.len() > 2000 {
+                    return Err("reason is required (1-2000 bytes)".into());
+                }
                 let until = c
                     .store()
                     .validate_planning_wait(&ids, &reason, chrono::Utc::now())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 tool_json(&json!({
                     "waiting": true,
                     "prerequisite_ids": ids,
@@ -1533,11 +1796,14 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             Box::pin(async move {
                 require_exp(&c, "list_planning_continuations")?;
                 let q = s_of(&input, "q");
+                if q.len() > MAX_TRACE_QUERY_BYTES {
+                    return Err(format!("q must be at most {MAX_TRACE_QUERY_BYTES} bytes"));
+                }
                 let (conts, total, has_more) = c
                     .store()
                     .planning_continuations(0, 20, &q)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| redact_err(e.to_string()))?;
                 let items: Vec<Value> = conts.iter().map(compact_node).collect();
                 tool_json(&json!({ "continuations": items, "total": total, "has_more": has_more }))
             })
@@ -1603,6 +1869,9 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     Some(a) if !a.is_empty() => a,
                     _ => vec![input.clone()],
                 };
+                if items.len() > MAX_BATCH_CONTROL_ITEMS {
+                    return Err(format!("hints batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"));
+                }
                 let st = c.store();
                 let mut ids = Vec::with_capacity(items.len());
                 let mut errs = Map::new();
@@ -1614,10 +1883,18 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                         continue;
                     }
                     let anchors = parse_id_list(raw.get("asset_ids"));
+                    if anchors.len() > MAX_LIST_ASSETS_IDS {
+                        ids.push(0);
+                        errs.insert(
+                            i.to_string(),
+                            json!(format!("asset_ids must contain at most {MAX_LIST_ASSETS_IDS} entries")),
+                        );
+                        continue;
+                    }
                     let nid = st
                         .add_node(KIND_HINT, &json!({ "text": text }), 0, "active", &c.worker, &anchors)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     ids.push(nid);
                 }
                 if !is_batch {
@@ -1647,6 +1924,9 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     Some(a) if !a.is_empty() => a,
                     _ => vec![input.clone()],
                 };
+                if items.len() > MAX_BATCH_CONTROL_ITEMS {
+                    return Err(format!("goals batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"));
+                }
                 let origin = if c.worker.is_empty() { "system" } else { &c.worker };
                 let st = c.store();
                 let mut ids = Vec::with_capacity(items.len());
@@ -1667,7 +1947,7 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     let nid = st
                         .add_goal(&Value::Object(p), origin)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     ids.push(nid);
                 }
                 if !is_batch {
@@ -1697,6 +1977,11 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                     Some(a) if !a.is_empty() => a,
                     _ => vec![input.clone()],
                 };
+                if items.len() > MAX_BATCH_CONTROL_ITEMS {
+                    return Err(format!(
+                        "constraints batch must contain at most {MAX_BATCH_CONTROL_ITEMS} items"
+                    ));
+                }
                 let origin = if c.worker.is_empty() { "system" } else { &c.worker };
                 let st = c.store();
                 let mut ids = Vec::with_capacity(items.len());
@@ -1708,12 +1993,22 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                         errs.insert(i.to_string(), json!("text must not be empty"));
                         continue;
                     }
-                    let kind = raw.get("type").and_then(Value::as_str).unwrap_or("deny").trim();
-                    let kind = if kind == "allow" { "allow" } else { "deny" };
+                    let kind_raw = raw
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let kind = if kind_raw.is_empty() { "deny" } else { kind_raw.as_str() };
+                    if !matches!(kind, "allow" | "deny") {
+                        ids.push(0);
+                        errs.insert(i.to_string(), json!("type must be allow or deny"));
+                        continue;
+                    }
                     let cid = st
                         .add_constraint(kind, text, origin)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| redact_err(e.to_string()))?;
                     ids.push(cid);
                 }
                 if !is_batch {
@@ -1738,6 +2033,68 @@ pub(crate) fn main_agent_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
 // Ingest tools (`ingest_bbot`, `ingest_scan_output`)
 // ---------------------------------------------------------------------------
 
+fn verify_run_dir_within_data_dir(
+    data_dir: &std::path::Path,
+    run_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let abs_base = std::fs::canonicalize(data_dir)
+        .map_err(|_| anyhow::anyhow!("data directory is unavailable"))?;
+    let abs_run = if run_dir.is_absolute() {
+        run_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(run_dir)
+    };
+    let rel = abs_run
+        .strip_prefix(&abs_base)
+        .or_else(|_| abs_run.strip_prefix(data_dir))
+        .map_err(|_| anyhow::anyhow!("working directory escapes data directory"))?;
+    let mut cur = abs_base.clone();
+    let mut depth = 0usize;
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                cur.push(part);
+                depth += 1;
+                let meta = std::fs::symlink_metadata(&cur)
+                    .map_err(|_| anyhow::anyhow!("working directory is unavailable"))?;
+                if meta.file_type().is_symlink() {
+                    anyhow::bail!("symlinks are not allowed in working directory path");
+                }
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                anyhow::bail!("working directory escapes data directory");
+            }
+        }
+    }
+    if depth == 0 {
+        anyhow::bail!("working directory must be strictly inside data directory");
+    }
+    Ok(())
+}
+
+fn open_confined_run_file(
+    data_dir: &std::path::Path,
+    run_dir: &std::path::Path,
+    path: &str,
+) -> anyhow::Result<std::fs::File> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("path is required");
+    }
+    if trimmed.contains('\0') || trimmed.len() > MAX_RUN_PATH_BYTES {
+        anyhow::bail!("invalid path");
+    }
+    let run_str = run_dir.to_string_lossy();
+    if !data_dir.as_os_str().is_empty() {
+        verify_run_dir_within_data_dir(data_dir, run_dir)?;
+        let base_str = data_dir.to_string_lossy();
+        open_scan_output_in_base(&base_str, &run_str, trimmed)
+    } else {
+        open_scan_output(&run_str, trimmed)
+    }
+}
+
 pub(crate) fn ingest_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     let mut out = Vec::new();
     {
@@ -1747,17 +2104,18 @@ pub(crate) fn ingest_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             Box::pin(async move {
                 require_exp(&c, "ingest_bbot")?;
                 let path = s_of(&input, "path");
-                if path.is_empty() {
-                    return Err("path is required".into());
+                if path.is_empty() || path.contains('\0') || path.len() > MAX_RUN_PATH_BYTES {
+                    return Err("invalid path".into());
                 }
-                let base = c.run_dir.to_string_lossy().to_string();
+                let data_dir = c.env.data_dir.clone();
+                let run_dir = c.run_dir.clone();
                 let (res, oversized) = tokio::task::spawn_blocking(move || {
-                    let f = open_scan_output(&base, &path)?;
-                    read_bbot_jsonl(std::io::BufReader::new(f))
+                    let f = open_confined_run_file(&data_dir, &run_dir, &path)?;
+                    read_bbot_jsonl(std::io::BufReader::new(f.take(SCAN_MAX_FILE_BYTES)))
                 })
                 .await
                 .map_err(|e| format!("ingest_bbot join error: {e}"))?
-                .map_err(|e| format!("read: {e}"))?;
+                .map_err(|e| format!("read: {}", redact_err(e.to_string())))?;
 
                 let items = res.asset_items();
                 let in_scope_not_asset = res.in_scope.len().saturating_sub(items.len());
@@ -1785,7 +2143,7 @@ pub(crate) fn ingest_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                             facts += 1;
                         }
                         Err(e) => {
-                            fact_errors.insert(i.to_string(), e.to_string());
+                            fact_errors.insert(i.to_string(), redact_err(e.to_string()));
                         }
                     }
                 }
@@ -1817,10 +2175,14 @@ pub(crate) fn ingest_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                             .into(),
                     );
                 }
-                let base = c.run_dir.to_string_lossy().to_string();
+                if path.is_empty() || path.contains('\0') || path.len() > MAX_RUN_PATH_BYTES {
+                    return Err("invalid path".into());
+                }
+                let data_dir = c.env.data_dir.clone();
+                let run_dir = c.run_dir.clone();
                 let fmt = format.clone();
                 let parsed = tokio::task::spawn_blocking(move || -> anyhow::Result<ApexScanIngest> {
-                    let f = open_scan_output(&base, &path)?;
+                    let f = open_confined_run_file(&data_dir, &run_dir, &path)?;
                     let mut s = ApexScanIngest::new();
                     let limited = f.take(SCAN_MAX_FILE_BYTES);
                     match fmt.as_str() {
@@ -1842,7 +2204,12 @@ pub(crate) fn ingest_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
                 })
                 .await
                 .map_err(|e| format!("ingest_scan_output join error: {e}"))?
-                .map_err(|e| format!("the file could not be read as {format} output: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "the file could not be read as {format} output: {}",
+                        redact_err(e.to_string())
+                    )
+                })?;
 
                 let mut out = Map::new();
                 out.insert("format".into(), json!(format));
@@ -1915,147 +2282,1132 @@ fn configured_ghidra() -> Result<apex_ghidra::Client, String> {
     Ok(client)
 }
 
+async fn run_ghidra_timeout<T, F, Fut>(
+    parent_ctx: &Context,
+    timeout: Duration,
+    op: F,
+) -> Result<T, String>
+where
+    F: FnOnce(Context) -> Fut,
+    Fut: std::future::Future<Output = Result<T, apex_ghidra::GhidraError>>,
+{
+    if parent_ctx.is_cancelled() {
+        return Err("ghidra request canceled".into());
+    }
+    let child_tok = parent_ctx.cancel.child_token();
+    let child_ctx = Context::with_cancel(child_tok.clone());
+    match tokio::time::timeout(timeout, op(child_ctx)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(redact_err(e.to_string())),
+        Err(_) => {
+            child_tok.cancel();
+            Err(format!("ghidra request timed out after {}s", timeout.as_secs()))
+        }
+    }
+}
+
 pub(crate) fn ghidra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    ghidra_tools_with(c, configured_ghidra)
+}
+
+pub(crate) fn ghidra_tools_with<F>(c: &ToolCtx, client_fn: F) -> Vec<Arc<dyn CoreTool>>
+where
+    F: Fn() -> Result<apex_ghidra::Client, String> + Clone + Send + Sync + 'static,
+{
     let mut out = Vec::new();
     {
-        out.push(FnTool::build(spec("ghidra_status"), move |_| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_status"), move |ctx, _| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
-                let client = configured_ghidra()?;
-                let ctx = Context::background();
-                let health = client.health(&ctx).await.map_err(|e| e.to_string())?;
-                let version = client.version(&ctx).await.ok();
-                let capabilities = client.capabilities(&ctx).await.ok();
-                tool_json(&json!({
+                let client = client_fn()?;
+                let health = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client.health(&gctx).await
+                })
+                .await?;
+                let client2 = client_fn()?;
+                let version = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client2.version(&gctx).await
+                })
+                .await
+                .ok();
+                let client3 = client_fn()?;
+                let capabilities =
+                    run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                        client3.capabilities(&gctx).await
+                    })
+                    .await
+                    .ok();
+                Ok(clip_tool_json(&pretty(&json!({
                     "health": health,
                     "version": version,
                     "capabilities": capabilities,
-                }))
+                }))))
             })
         }));
     }
     {
         let c = c.clone();
-        out.push(FnTool::build(spec("ghidra_analyze"), move |input| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_analyze"), move |ctx, input| {
             let c = c.clone();
+            let client_fn = client_fn.clone();
             Box::pin(async move {
-                let client = configured_ghidra()?;
+                let client = client_fn()?;
                 let path = input.get("path").and_then(Value::as_str).unwrap_or("");
-                if path.contains('\0') || path.len() > 4096 {
+                if path.trim().is_empty() || path.contains('\0') || path.len() > MAX_RUN_PATH_BYTES {
                     return Err("invalid path".into());
                 }
-                let base = c.run_dir.to_string_lossy().to_string();
+                let data_dir = c.env.data_dir.clone();
+                let run_dir = c.run_dir.clone();
                 let p_owned = path.to_string();
                 let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-                    let mut f = open_scan_output(&base, &p_owned)?;
+                    let f = open_confined_run_file(&data_dir, &run_dir, &p_owned)?;
                     let mut buf = Vec::new();
-                    f.read_to_end(&mut buf)?;
+                    f.take(SCAN_MAX_FILE_BYTES + 1).read_to_end(&mut buf)?;
+                    if (buf.len() as u64) > SCAN_MAX_FILE_BYTES {
+                        anyhow::bail!(
+                            "file is over the {} byte cap",
+                            SCAN_MAX_FILE_BYTES
+                        );
+                    }
                     Ok(buf)
                 })
                 .await
                 .map_err(|e| format!("ghidra_analyze join error: {e}"))?
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| redact_err(e.to_string()))?;
                 let filename = base_name(path);
-                let ctx = Context::background();
-                let val = client
-                    .upload(&ctx, &filename, &bytes)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, apex_ghidra::UPLOAD_TIMEOUT, |gctx| async move {
+                    client.upload(&gctx, &filename, &bytes).await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     {
-        out.push(FnTool::build(spec("ghidra_job"), move |input| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_job"), move |ctx, input| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
-                let client = configured_ghidra()?;
+                let client = client_fn()?;
                 let job_id = s_of(&input, "job_id");
-                let ctx = Context::background();
-                let val = client.job(&ctx, &job_id).await.map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client.job(&gctx, &job_id).await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     {
-        out.push(FnTool::build(spec("ghidra_functions"), move |input| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_functions"), move |ctx, input| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
                 let search = input.get("search").and_then(Value::as_str).unwrap_or("");
-                let clean_search = validate_ghidra_filter("search", search).map_err(|e| e.to_string())?;
-                let client = configured_ghidra()?;
+                let clean_search = validate_ghidra_filter("search", search).map_err(|e| redact_err(e.to_string()))?;
+                let client = client_fn()?;
                 let job_id = s_of(&input, "job_id");
                 let offset = clamp_non_negative(input.get("offset").and_then(Value::as_i64).unwrap_or(0)) as usize;
                 let limit = clamp_page(input.get("limit").and_then(Value::as_i64).unwrap_or(0), 200) as usize;
-                let ctx = Context::background();
-                let val = client
-                    .functions(&ctx, &job_id, &clean_search, offset, limit)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client
+                        .functions(&gctx, &job_id, &clean_search, offset, limit)
+                        .await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     {
-        out.push(FnTool::build(spec("ghidra_decompile"), move |input| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_decompile"), move |ctx, input| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
-                let client = configured_ghidra()?;
+                let client = client_fn()?;
                 let job_id = s_of(&input, "job_id");
                 let addr = s_of(&input, "addr");
-                let ctx = Context::background();
-                let val = client
-                    .decompile(&ctx, &job_id, &addr)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client.decompile(&gctx, &job_id, &addr).await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     {
-        out.push(FnTool::build(spec("ghidra_strings"), move |input| {
+        let client_fn = client_fn.clone();
+        out.push(FnTool::build_ctx(spec("ghidra_strings"), move |ctx, input| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
-                let client = configured_ghidra()?;
+                let client = client_fn()?;
                 let job_id = s_of(&input, "job_id");
                 let min_len = clamp_non_negative(input.get("min_length").and_then(Value::as_i64).unwrap_or(0)) as usize;
                 let offset = clamp_non_negative(input.get("offset").and_then(Value::as_i64).unwrap_or(0)) as usize;
                 let limit = clamp_page(input.get("limit").and_then(Value::as_i64).unwrap_or(0), 200) as usize;
-                let ctx = Context::background();
-                let val = client
-                    .strings(&ctx, &job_id, min_len, offset, limit)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client
+                        .strings(&gctx, &job_id, min_len, offset, limit)
+                        .await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     {
-        out.push(FnTool::build(spec("ghidra_attack_surface"), move |input| {
+        let client_fn = client_fn;
+        out.push(FnTool::build_ctx(spec("ghidra_attack_surface"), move |ctx, input| {
+            let client_fn = client_fn.clone();
             Box::pin(async move {
                 let band = validate_ghidra_filter(
                     "band",
                     input.get("band").and_then(Value::as_str).unwrap_or(""),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| redact_err(e.to_string()))?;
                 let category = validate_ghidra_filter(
                     "category",
                     input.get("category").and_then(Value::as_str).unwrap_or(""),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| redact_err(e.to_string()))?;
                 let search = validate_ghidra_filter(
                     "search",
                     input.get("search").and_then(Value::as_str).unwrap_or(""),
                 )
-                .map_err(|e| e.to_string())?;
-                let client = configured_ghidra()?;
+                .map_err(|e| redact_err(e.to_string()))?;
+                let client = client_fn()?;
                 let job_id = s_of(&input, "job_id");
                 let min_score = clamp_non_negative(input.get("min_score").and_then(Value::as_i64).unwrap_or(0)) as usize;
                 let offset = clamp_non_negative(input.get("offset").and_then(Value::as_i64).unwrap_or(0)) as usize;
                 let limit = clamp_page(input.get("limit").and_then(Value::as_i64).unwrap_or(0), 100) as usize;
-                let ctx = Context::background();
-                let val = client
-                    .security_functions(&ctx, &job_id, &band, &category, &search, min_score, offset, limit)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let val = run_ghidra_timeout(&ctx, GHIDRA_POLL_TIMEOUT, |gctx| async move {
+                    client
+                        .security_functions(&gctx, &job_id, &band, &category, &search, min_score, offset, limit)
+                        .await
+                })
+                .await?;
                 Ok(clip_tool_json(&pretty(&val)))
             })
         }));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::os::unix::fs::symlink;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+
+    use apex_agent::tools_ghidra::GHIDRA_MAX_TOOL_BYTES;
+    use apex_db::asset_intercept::AssetInterceptRule;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::agent_tools::{conversation_role_tools, role_tools, test_offline_ctx, trusted_tool_names};
+
+    static ENV_MU: Mutex<()> = Mutex::new(());
+
+    fn tool_map(tools: Vec<Arc<dyn CoreTool>>) -> HashMap<String, Arc<dyn CoreTool>> {
+        tools.into_iter().map(|t| (t.name().to_string(), t)).collect()
+    }
+
+    fn task_ctx(tmp: &tempfile::TempDir, task_id: i64, exp_id: i64, intent_id: i64) -> ToolCtx {
+        let mut c = test_offline_ctx(tmp);
+        c.task_id = task_id;
+        c.exp_id = exp_id;
+        c.intent_id = intent_id;
+        c.worker = "worker".into();
+        c.run_dir = tmp.path().join("tasks").join(task_id.to_string()).join(format!("i{intent_id}"));
+        std::fs::create_dir_all(&c.run_dir).unwrap();
+        c
+    }
+
+    #[derive(Clone)]
+    struct MockHttpReq {
+        method: String,
+        target: String,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    type MockHandler = Arc<
+        dyn Fn(MockHttpReq) -> Pin<Box<dyn Future<Output = (u16, Vec<(String, String)>, Vec<u8>)> + Send>>
+            + Send
+            + Sync,
+    >;
+
+    async fn start_mock_http(handler: MockHandler) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let h = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let n = match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+                    let mut lines = head.split("\r\n");
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("").to_string();
+                    let mut headers = HashMap::new();
+                    let mut content_len = 0usize;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let kl = k.trim().to_ascii_lowercase();
+                            let vt = v.trim().to_string();
+                            if kl == "content-length" {
+                                content_len = vt.parse().unwrap_or(0);
+                            }
+                            headers.insert(kl, vt);
+                        }
+                    }
+                    while buf.len() < header_end + content_len {
+                        let n = match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = buf[header_end..buf.len().min(header_end + content_len)].to_vec();
+                    let (status, extra_headers, resp_body) = h(MockHttpReq {
+                        method,
+                        target,
+                        headers,
+                        body,
+                    })
+                    .await;
+                    let mut resp_head = format!(
+                        "HTTP/1.1 {} Status\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        status,
+                        resp_body.len()
+                    );
+                    for (k, v) in extra_headers {
+                        resp_head.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    resp_head.push_str("\r\n");
+                    let _ = sock.write_all(resp_head.as_bytes()).await;
+                    let _ = sock.write_all(&resp_body).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn ingest_tools_enforce_path_confinement_symlinks_hardlinks_and_bounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 7, 11, 3);
+        let tools = tool_map(ingest_tools(&c));
+        let ctx = Context::background();
+
+        let outside = tmp.path().join("outside.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        let sibling_dir = tmp.path().join("tasks/7/main");
+        std::fs::create_dir_all(&sibling_dir).unwrap();
+        let sibling = sibling_dir.join("sib.jsonl");
+        std::fs::write(&sibling, "{}\n").unwrap();
+
+        // Symlink file escaping run_dir
+        symlink(&outside, c.run_dir.join("escape.jsonl")).unwrap();
+        // Symlink directory escaping run_dir
+        symlink(&sibling_dir, c.run_dir.join("sib_link")).unwrap();
+        // Hard link to outside file
+        std::fs::hard_link(&outside, c.run_dir.join("hard.jsonl")).unwrap();
+
+        let huge_path = "a".repeat(MAX_RUN_PATH_BYTES + 1);
+        for bad in [
+            "",
+            "../outside.jsonl",
+            "../../outside.jsonl",
+            "sub/../../outside.jsonl",
+            "a\0b.jsonl",
+            &huge_path,
+            "escape.jsonl",
+            "sib_link/sib.jsonl",
+            "hard.jsonl",
+            outside.to_str().unwrap(),
+        ] {
+            assert!(
+                tools["ingest_bbot"]
+                    .execute(&ctx, json!({ "path": bad }))
+                    .await
+                    .is_err(),
+                "ingest_bbot must reject {bad:?}"
+            );
+            assert!(
+                tools["ingest_scan_output"]
+                    .execute(&ctx, json!({ "format": "nuclei-jsonl", "path": bad }))
+                    .await
+                    .is_err(),
+                "ingest_scan_output must reject {bad:?}"
+            );
+        }
+
+        // Invalid scan format rejected
+        std::fs::write(c.run_dir.join("empty.jsonl"), "").unwrap();
+        assert!(
+            tools["ingest_scan_output"]
+                .execute(&ctx, json!({ "format": "burp-xml", "path": "empty.jsonl" }))
+                .await
+                .is_err()
+        );
+
+        // Symlinked run_dir itself (pointing to sibling inside data_dir) must be rejected
+        let mut c_sym_run = c.clone();
+        let link_run = tmp.path().join("tasks/7/i99");
+        symlink(&sibling_dir, &link_run).unwrap();
+        c_sym_run.run_dir = link_run;
+        let tools_sym = tool_map(ingest_tools(&c_sym_run));
+        assert!(
+            tools_sym["ingest_bbot"]
+                .execute(&ctx, json!({ "path": "sib.jsonl" }))
+                .await
+                .is_err(),
+            "symlinked run_dir must be rejected"
+        );
+
+        // Files over the 256 MiB cap are refused before reading (sparse file check)
+        let cap_file = c.run_dir.join("over-cap.jsonl");
+        let f = std::fs::File::create(&cap_file).unwrap();
+        f.set_len(SCAN_MAX_FILE_BYTES + 1).unwrap();
+        drop(f);
+        assert!(
+            tools["ingest_bbot"]
+                .execute(&ctx, json!({ "path": "over-cap.jsonl" }))
+                .await
+                .is_err(),
+            "ingest_bbot must reject files over SCAN_MAX_FILE_BYTES"
+        );
+        assert!(
+            tools["ingest_scan_output"]
+                .execute(&ctx, json!({ "format": "nuclei-jsonl", "path": "over-cap.jsonl" }))
+                .await
+                .is_err(),
+            "ingest_scan_output must reject files over SCAN_MAX_FILE_BYTES"
+        );
+
+        // Valid empty/non-asset bbot file succeeds offline and counts oversized lines
+        let big_line = format!("{{\"type\":\"DNS_NAME\",\"data\":\"{}\"}}\n", "x".repeat(BBOT_MAX_LINE_BYTES + 10));
+        std::fs::write(c.run_dir.join("bbot.jsonl"), format!("{big_line}not-json\n")).unwrap();
+        let bbot_res = tools["ingest_bbot"]
+            .execute(&ctx, json!({ "path": "bbot.jsonl" }))
+            .await
+            .expect("valid confined bbot file");
+        let bv: Value = serde_json::from_str(&bbot_res).unwrap();
+        assert_eq!(bv["oversized_lines"], 1);
+        assert_eq!(bv["skipped_lines"], 1);
+        assert_eq!(bv["intel_facts"], 0);
+
+        // Valid nuclei-jsonl with oversized line + no findings succeeds offline
+        std::fs::write(c.run_dir.join("nuclei.jsonl"), format!("{big_line}bad\n")).unwrap();
+        let scan_res = tools["ingest_scan_output"]
+            .execute(&ctx, json!({ "format": "nuclei-jsonl", "path": "nuclei.jsonl" }))
+            .await
+            .expect("valid confined nuclei file");
+        let sv: Value = serde_json::from_str(&scan_res).unwrap();
+        assert_eq!(sv["oversized_lines"], 1);
+        assert_eq!(sv["skipped"], 1);
+    }
+
+    #[tokio::test]
+    async fn credentials_require_task_scope_bounds_and_never_leak_secrets_in_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Context::background();
+
+        // Task scoping enforced for task_id == 0 across worker and conversation pentest roles
+        let c0 = test_offline_ctx(&tmp);
+        let conv_tools = tool_map(conversation_role_tools("pentest", &c0));
+        assert!(conv_tools["save_task_credential"].execute(&ctx, json!({
+            "domain": "app.example.com",
+            "username": "alice",
+            "password": "SuperSecretPassword123!"
+        })).await.is_err());
+        assert!(conv_tools["list_task_credentials"].execute(&ctx, json!({})).await.is_err());
+
+        // Validation bounds enforced when task_id > 0
+        let c = task_ctx(&tmp, 42, 7, 3);
+        let cred_tools = tool_map(save_and_list_credential_tools(&c));
+        for bad in [
+            json!({ "domain": "", "username": "alice", "password": "pw" }),
+            json!({ "domain": "app.example.com", "username": "", "password": "pw" }),
+            json!({ "domain": "app.example.com", "username": "alice", "password": "" }),
+            json!({ "domain": "a".repeat(254), "username": "alice", "password": "pw" }),
+            json!({ "domain": "app.example.com", "username": "alice", "password": "p".repeat(4097) }),
+            json!({ "domain": "app.example.com", "username": "al\0ice", "password": "pw" }),
+        ] {
+            assert!(
+                cred_tools["save_task_credential"].execute(&ctx, bad.clone()).await.is_err(),
+                "invalid credential input must fail: {bad}"
+            );
+        }
+
+        // Offline DB error never echoes submitted password or secret patterns
+        let secret = "sk-ant-verysecretpassword1234567890";
+        let err = cred_tools["save_task_credential"]
+            .execute(
+                &ctx,
+                json!({
+                    "domain": "app.example.com",
+                    "username": "alice",
+                    "password": secret,
+                    "note": "test"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.contains(secret), "error leaked secret: {err}");
+        let list_err = cred_tools["list_task_credentials"]
+            .execute(&ctx, json!({}))
+            .await
+            .unwrap_err();
+        assert!(list_err.starts_with("list_task_credentials failed:"));
+
+        // Control characters in domain/username rejected; whitespace in a password
+        // is preserved (reaches the DB layer instead of being trimmed to empty).
+        assert!(cred_tools["save_task_credential"]
+            .execute(&ctx, json!({
+                "domain": "app.example.com\nX",
+                "username": "alice",
+                "password": "pw"
+            }))
+            .await
+            .is_err());
+        let ws_err = cred_tools["save_task_credential"]
+            .execute(&ctx, json!({
+                "domain": "app.example.com",
+                "username": "alice",
+                "password": "  spaced password  "
+            }))
+            .await
+            .unwrap_err();
+        assert!(
+            ws_err.starts_with("save_task_credential failed:"),
+            "whitespace password must not be trimmed/rejected before DB: {ws_err}"
+        );
+        assert!(!ws_err.contains("spaced password"), "error leaked password: {ws_err}");
+    }
+
+    #[tokio::test]
+    async fn network_access_enforces_hard_deny_validation_and_never_connects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 42, 7, 3);
+        let net = network_access_tool(&c);
+        let ctx = Context::background();
+
+        // Rejects taskless context
+        let c0 = test_offline_ctx(&tmp);
+        assert!(
+            network_access_tool(&c0)
+                .execute(&ctx, json!({ "host": "example.com", "reason": "probe" }))
+                .await
+                .is_err()
+        );
+
+        // Rejects non-object, unknown fields, URLs, ports, wildcards, CIDRs, whitespace, single-label, control chars
+        for bad in [
+            json!("example.com"),
+            json!({ "host": "example.com", "reason": "ok", "extra": 1 }),
+            json!({ "host": "https://example.com", "reason": "ok" }),
+            json!({ "host": "example.com:443", "reason": "ok" }),
+            json!({ "host": "*.example.com", "reason": "ok" }),
+            json!({ "host": "10.0.0.0/24", "reason": "ok" }),
+            json!({ "host": " example.com", "reason": "ok" }),
+            json!({ "host": ".example.com", "reason": "ok" }),
+            json!({ "host": "[::1]", "reason": "ok" }),
+            json!({ "host": "192.168.1.999", "reason": "ok" }),
+            json!({ "host": "localhost", "reason": "ok" }),
+            json!({ "host": "foo_bar.example", "reason": "ok" }),
+            json!({ "host": "foo\\bar.example", "reason": "ok" }),
+            json!({ "host": "exam?ple.com", "reason": "ok" }),
+            json!({ "host": format!("{}.example", "a".repeat(64)), "reason": "ok" }),
+            json!({ "host": "example.com", "reason": "" }),
+            json!({ "host": "example.com", "reason": "r".repeat(2001) }),
+            json!({ "host": "example.com", "reason": "bad\x00reason" }),
+        ] {
+            let err = net.execute(&ctx, bad.clone()).await.unwrap_err();
+            assert!(
+                err.contains("NETWORK_INVALID_INPUT"),
+                "expected NETWORK_INVALID_INPUT for {bad}, got {err}"
+            );
+        }
+
+        // Hard-deny IPs & loopback hostnames return status=denied, connection_attempted=false without touching DB
+        for denied in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "169.254.169.254",
+            "100.100.100.200",
+            "168.63.129.16",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "fe80::1",
+            "fd00:ec2::254",
+            "app.localhost",
+        ] {
+            let out = net
+                .execute(&ctx, json!({ "host": denied, "reason": "verify SSRF" }))
+                .await
+                .unwrap_or_else(|e| panic!("hard deny for {denied} should return JSON denial, got {e}"));
+            let v: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["status"], "denied", "host={denied}");
+            assert_eq!(v["connection_attempted"], false, "host={denied}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asset_scope_and_constraint_validation_bounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 42, 7, 3);
+        let ctx = Context::background();
+
+        // Worker role must NOT expose scope-mutation tools
+        let worker = tool_map(role_tools("worker", &c));
+        assert!(!worker.contains_key("add_company_scope"));
+        assert!(!worker.contains_key("add_task_scope"));
+        assert!(!worker.contains_key("list_untested_assets"));
+
+        // Planner & mainagent DO expose them
+        let planner = tool_map(role_tools("planner", &c));
+        assert!(planner.contains_key("add_company_scope"));
+        assert!(planner.contains_key("add_task_scope"));
+        assert!(planner.contains_key("list_untested_assets"));
+
+        // list_assets query bounds prevent unbounded dumps
+        assert!(planner["list_assets"].execute(&ctx, json!({})).await.is_err());
+        let too_many_ids: Vec<i64> = (1..=101).collect();
+        assert!(
+            planner["list_assets"]
+                .execute(&ctx, json!({ "ids": too_many_ids }))
+                .await
+                .is_err()
+        );
+        assert!(
+            planner["list_assets"]
+                .execute(&ctx, json!({ "dsl": "a".repeat(1001) }))
+                .await
+                .is_err()
+        );
+
+        // insert_assets enforces non-empty array and batch cap, and evaluate_asset_gate blocks rules/allowlist
+        assert!(worker["insert_assets"].execute(&ctx, json!({})).await.is_err());
+        let oversized_assets: Vec<Value> = (0..1001)
+            .map(|i| json!({ "type": "subdomain", "domain": format!("s{i}.example.com") }))
+            .collect();
+        assert!(
+            worker["insert_assets"]
+                .execute(&ctx, json!({ "assets": oversized_assets }))
+                .await
+                .is_err()
+        );
+        let item = parse_asset_input_item(&json!({
+            "type": "http_service",
+            "url": "https://api.forbidden.corp:8443/v1"
+        }));
+        let (domains, ips, urls) = asset_intercept_candidates(&item);
+        let block_rule = AssetInterceptRule {
+            id: 1,
+            kind: "domain_suffix".into(),
+            pattern: "forbidden.corp".into(),
+            action: "block".into(),
+            note: String::new(),
+            enabled: true,
+            expires_at: None,
+            created_at: chrono::Utc::now(),
+            ..Default::default()
+        };
+        assert!(!evaluate_asset_gate(&[block_rule], &[], &domains, &ips, &urls).allowed);
+        let allow_rule = AssetInterceptRule {
+            id: 2,
+            kind: "domain_suffix".into(),
+            pattern: "allowed.example".into(),
+            action: "allow".into(),
+            note: String::new(),
+            enabled: true,
+            expires_at: None,
+            created_at: chrono::Utc::now(),
+            ..Default::default()
+        };
+        assert!(!evaluate_asset_gate(&[], &[allow_rule.clone()], &domains, &ips, &urls).allowed);
+        let allowed_domains = vec!["api.allowed.example".to_string()];
+        assert!(evaluate_asset_gate(&[], &[allow_rule.clone()], &allowed_domains, &[], &[]).allowed);
+        // An expired allow rule must not turn the gate into deny-all.
+        let expired_allow = AssetInterceptRule {
+            expires_at: Some(chrono::Utc::now() - chrono::Duration::minutes(1)),
+            ..allow_rule
+        };
+        assert!(evaluate_asset_gate(&[], &[expired_allow], &domains, &ips, &urls).allowed);
+
+        // add_company_scope validates reason, lines count, and logo scheme
+        assert!(
+            planner["add_company_scope"]
+                .execute(&ctx, json!({ "company": "Acme", "scope": "acme.com" }))
+                .await
+                .is_err(),
+            "missing reason must fail"
+        );
+        assert!(
+            planner["add_company_scope"]
+                .execute(&ctx, json!({
+                    "company": "Acme",
+                    "scope": "acme.com",
+                    "reason": "scope doc",
+                    "logo": "javascript:alert(1)"
+                }))
+                .await
+                .is_err()
+        );
+
+        // add_task_scope requires task_id and reason and bounds entries
+        let c0 = test_offline_ctx(&tmp);
+        let planner0 = tool_map(role_tools("planner", &c0));
+        assert!(
+            planner0["add_task_scope"]
+                .execute(&ctx, json!({ "kind": "root_domain", "value": "example.com", "reason": "ok" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            planner["add_task_scope"]
+                .execute(&ctx, json!({ "kind": "root_domain", "value": "example.com" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            planner["add_task_scope"]
+                .execute(&ctx, json!({
+                    "entries": [{
+                        "kind": "root_domain",
+                        "value": format!("{}.com", "a".repeat(MAX_SCOPE_VALUE_BYTES))
+                    }],
+                    "reason": "too long"
+                }))
+                .await
+                .is_err()
+        );
+        assert!(
+            planner["add_task_scope"]
+                .execute(&ctx, json!({
+                    "entries": [{ "kind": "root_domain", "value": "evil.example\nscope" }],
+                    "reason": "control char"
+                }))
+                .await
+                .is_err()
+        );
+
+        // record_capability validates status and bounds id/reference arrays
+        assert!(
+            planner["record_capability"]
+                .execute(&ctx, json!({ "verb": "read", "object": "x", "status": "bogus" }))
+                .await
+                .is_err()
+        );
+        let too_many_refs: Vec<i64> = (1..=101).collect();
+        assert!(
+            planner["record_capability"]
+                .execute(&ctx, json!({
+                    "verb": "read",
+                    "object": "x",
+                    "proving_ids": too_many_refs
+                }))
+                .await
+                .is_err()
+        );
+
+        // list_untested_assets requires task_id and exp_id
+        assert!(planner0["list_untested_assets"].execute(&ctx, json!({})).await.is_err());
+
+        // record_coverage caps asset_ids at 100
+        let too_many_cov: Vec<i64> = (1..=101).collect();
+        assert!(
+            worker["record_coverage"]
+                .execute(&ctx, json!({ "asset_ids": too_many_cov }))
+                .await
+                .is_err()
+        );
+
+        // set_constraints rejects invalid type rather than coercing to deny
+        let main = tool_map(role_tools("mainagent", &c));
+        let err = main["set_constraints"]
+            .execute(&ctx, json!({ "type": "bogus", "text": "test" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("allow or deny"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn trace_tools_prevent_cross_task_reads_and_stay_untrusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 42, 7, 3);
+        let worker = tool_map(role_tools("worker", &c));
+        let ctx = Context::background();
+
+        // Task-bound worker cannot pass a different task_id to get_worker_trace
+        let err = worker["get_worker_trace"]
+            .execute(&ctx, json!({ "task_id": 999, "intent_id": 1 }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("cross-task access denied"), "{err}");
+
+        // Standalone worker/pentest conversation also cannot read another task's traces
+        let mut c_conv = test_offline_ctx(&tmp);
+        c_conv.worker = "worker".into();
+        let conv = tool_map(conversation_role_tools("worker", &c_conv));
+        let conv_err = conv["get_worker_trace"]
+            .execute(&ctx, json!({ "task_id": 999, "intent_id": 1 }))
+            .await
+            .unwrap_err();
+        assert!(conv_err.contains("cross-task access denied"), "{conv_err}");
+
+        // Overlong q rejected
+        assert!(
+            worker["search_all_worker_traces"]
+                .execute(&ctx, json!({ "q": "x".repeat(513) }))
+                .await
+                .is_err()
+        );
+        assert!(
+            worker["knowledge_lookup"]
+                .execute(&ctx, json!({ "source": "cwe", "query": "x".repeat(513) }))
+                .await
+                .is_err()
+        );
+        let planner = tool_map(role_tools("planner", &c));
+        assert!(
+            planner["list_planning_continuations"]
+                .execute(&ctx, json!({ "q": "x".repeat(513) }))
+                .await
+                .is_err()
+        );
+
+        // All extra tools stay outside trusted_tool_names()
+        let trusted = trusted_tool_names();
+        for name in [
+            "list_assets",
+            "list_companies",
+            "add_company_scope",
+            "add_task_scope",
+            "list_untested_assets",
+            "insert_assets",
+            "task_brief",
+            "lease_status",
+            "wait_for_lease",
+            "get_intent_context",
+            "record_coverage",
+            "save_task_credential",
+            "list_task_credentials",
+            "network_access",
+            "ask_operator",
+            "knowledge_lookup",
+            "expand_digest",
+            "get_worker_output",
+            "get_worker_trace",
+            "search_all_worker_traces",
+            "list_worker_traces",
+            "upsert_hypothesis",
+            "record_capability",
+            "report_planning_wait",
+            "list_planning_continuations",
+            "kill_work",
+            "steer_work",
+            "add_hint",
+            "set_goals",
+            "set_constraints",
+            "ingest_bbot",
+            "ingest_scan_output",
+            "ghidra_status",
+            "ghidra_analyze",
+            "ghidra_job",
+            "ghidra_functions",
+            "ghidra_decompile",
+            "ghidra_strings",
+            "ghidra_attack_surface",
+        ] {
+            assert!(!trusted.contains(name), "{name} must not be trusted");
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_operator_validates_question_and_image_confinement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 42, 7, 3);
+        let tools = tool_map(role_tools("worker", &c));
+        let ctx = Context::background();
+
+        // Missing task context rejected
+        let c0 = test_offline_ctx(&tmp);
+        assert!(
+            ask_operator_tool(&c0)
+                .execute(&ctx, json!({ "question": "code?" }))
+                .await
+                .is_err()
+        );
+
+        // Empty / NUL / oversized question rejected
+        for bad_q in [
+            "",
+            "   ",
+            "hello\0world",
+            "bad\x1b[31mansi\x1b[0m",
+            &"q".repeat(MAX_ASK_OPERATOR_QUESTION_BYTES + 1),
+        ] {
+            assert!(
+                tools["ask_operator"]
+                    .execute(&ctx, json!({ "question": bad_q }))
+                    .await
+                    .is_err(),
+                "must reject question len={}",
+                bad_q.len()
+            );
+        }
+
+        // Valid question without live runtime returns runtime error (no panic)
+        let err = tools["ask_operator"]
+            .execute(&ctx, json!({ "question": "Enter OTP" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("live task runtime"), "{err}");
+
+        // Image staging directly verifies symlink escape & size cap & valid staging
+        let outside = tmp.path().join("secret.png");
+        std::fs::write(&outside, "secret").unwrap();
+        symlink(&outside, c.run_dir.join("escape.png")).unwrap();
+        assert!(stage_ask_operator_image(tmp.path(), 42, 3, "escape.png").is_err());
+        assert!(stage_ask_operator_image(tmp.path(), 42, 3, "../escape.png").is_err());
+        std::fs::write(c.run_dir.join("ok.png"), "pngbytes").unwrap();
+        let staged = stage_ask_operator_image(tmp.path(), 42, 3, "ok.png").unwrap();
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].path.starts_with("uploads/ask-operator-"));
+    }
+
+    #[tokio::test]
+    async fn ghidra_adapter_validates_redirects_auth_filters_confinement_truncation_and_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = task_ctx(&tmp, 42, 7, 3);
+
+        // 1. Unconfigured & invalid env config tests (serialized under ENV_MU)
+        {
+            let _g = ENV_MU.lock().unwrap();
+            let prev_url = std::env::var("APEX_GHIDRA_URL").ok();
+            let prev_key = std::env::var("APEX_GHIDRA_API_KEY").ok();
+            unsafe {
+                std::env::remove_var("APEX_GHIDRA_URL");
+                std::env::remove_var("APEX_GHIDRA_API_KEY");
+            }
+            let err = configured_ghidra().err().expect("unconfigured must fail");
+            assert!(err.contains("APEX_GHIDRA_URL"));
+
+            unsafe {
+                std::env::set_var("APEX_GHIDRA_URL", "http://admin:superpass@127.0.0.1:9090");
+            }
+            let client = configured_ghidra().unwrap();
+            let req_err = client.health(&Context::background()).await.unwrap_err().to_string();
+            assert!(!req_err.contains("superpass"), "URL password leaked: {req_err}");
+
+            match prev_url {
+                Some(v) => unsafe { std::env::set_var("APEX_GHIDRA_URL", v) },
+                None => unsafe { std::env::remove_var("APEX_GHIDRA_URL") },
+            }
+            match prev_key {
+                Some(v) => unsafe { std::env::set_var("APEX_GHIDRA_API_KEY", v) },
+                None => unsafe { std::env::remove_var("APEX_GHIDRA_API_KEY") },
+            }
+        }
+
+        // 2. Cross-origin redirect sink must NEVER receive Authorization header
+        let sink_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sink_hits_c = sink_hits.clone();
+        let sink_url = start_mock_http(Arc::new(move |_| {
+            sink_hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { (200, vec![], b"{}".to_vec()) })
+        }))
+        .await;
+
+        let seen = Arc::new(Mutex::new(Vec::<MockHttpReq>::new()));
+        let seen_c = seen.clone();
+        let sink_loc = format!("{sink_url}/steal");
+        let main_url = start_mock_http(Arc::new(move |req| {
+            let seen_c = seen_c.clone();
+            let sink_loc = sink_loc.clone();
+            Box::pin(async move {
+                seen_c.lock().unwrap().push(req.clone());
+                match req.target.as_str() {
+                    "/v1/health" => (200, vec![], br#"{"status":"ok"}"#.to_vec()),
+                    "/v1/version" => (200, vec![], br#"{"version":"11.0"}"#.to_vec()),
+                    "/v1/capabilities" => {
+                        let big = "c".repeat(GHIDRA_MAX_TOOL_BYTES + 2048);
+                        let body = serde_json::to_vec(&json!({ "notes": big })).unwrap();
+                        (200, vec![], body)
+                    }
+                    "/v1/jobs" if req.method == "POST" => {
+                        (200, vec![], br#"{"job_id":"job-123","status":"queued"}"#.to_vec())
+                    }
+                    "/v1/jobs/redirect-me" => {
+                        (302, vec![("Location".into(), sink_loc)], Vec::new())
+                    }
+                    "/v1/jobs/huge-job" => (
+                        200,
+                        vec![],
+                        vec![b'x'; apex_ghidra::MAX_RESPONSE_BYTES + 1],
+                    ),
+                    "/v1/jobs/slow-job" => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        (200, vec![], br#"{"job_id":"slow-job","status":"done"}"#.to_vec())
+                    }
+                    t if t.starts_with("/v1/results/job-123/") => {
+                        (200, vec![], br#"{"ok":true}"#.to_vec())
+                    }
+                    _ => (404, vec![], br#"{"detail":"not found"}"#.to_vec()),
+                }
+            })
+        }))
+        .await;
+
+        let tools = tool_map(ghidra_tools_with(&c, move || {
+            Ok(apex_ghidra::Client::new(&main_url, "ghidra-secret-token"))
+        }));
+        let ctx = Context::background();
+
+        // ghidra_status caps >96 KiB output
+        let status_out = tools["ghidra_status"].execute(&ctx, json!({})).await.unwrap();
+        assert!(status_out.contains("truncated at"));
+        assert!(status_out.len() <= GHIDRA_MAX_TOOL_BYTES + 256);
+
+        // Redirect to another host is blocked & sink gets 0 requests
+        let redir_err = tools["ghidra_job"]
+            .execute(&ctx, json!({ "job_id": "redirect-me" }))
+            .await
+            .unwrap_err();
+        assert!(redir_err.contains("redirect") || redir_err.contains("different host"), "{redir_err}");
+        assert_eq!(sink_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Oversized sidecar response is rejected at the streaming cap
+        let huge_err = tools["ghidra_job"]
+            .execute(&ctx, json!({ "job_id": "huge-job" }))
+            .await
+            .unwrap_err();
+        assert!(huge_err.contains("exceeds"), "{huge_err}");
+
+        // ghidra_analyze enforces confinement & uploads confined binary with Bearer auth
+        let outside_bin = tmp.path().join("outside.bin");
+        std::fs::write(&outside_bin, b"\x7fELF").unwrap();
+        symlink(&outside_bin, c.run_dir.join("sym.bin")).unwrap();
+        assert!(
+            tools["ghidra_analyze"]
+                .execute(&ctx, json!({ "path": "../outside.bin" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            tools["ghidra_analyze"]
+                .execute(&ctx, json!({ "path": "sym.bin" }))
+                .await
+                .is_err()
+        );
+        let outside_hard = tmp.path().join("outside-hard.bin");
+        std::fs::write(&outside_hard, b"\x7fELF").unwrap();
+        std::fs::hard_link(&outside_hard, c.run_dir.join("hard.bin")).unwrap();
+        assert!(
+            tools["ghidra_analyze"]
+                .execute(&ctx, json!({ "path": "hard.bin" }))
+                .await
+                .is_err()
+        );
+        let huge_bin = c.run_dir.join("huge.bin");
+        let hf = std::fs::File::create(&huge_bin).unwrap();
+        hf.set_len(SCAN_MAX_FILE_BYTES + 1).unwrap();
+        drop(hf);
+        assert!(
+            tools["ghidra_analyze"]
+                .execute(&ctx, json!({ "path": "huge.bin" }))
+                .await
+                .is_err()
+        );
+        std::fs::write(c.run_dir.join("app.bin"), b"\x7fELFhello").unwrap();
+        let up_out = tools["ghidra_analyze"]
+            .execute(&ctx, json!({ "path": "app.bin" }))
+            .await
+            .unwrap();
+        assert!(up_out.contains("job-123"), "{up_out}");
+
+        // Filter & id/addr validation
+        assert!(
+            tools["ghidra_functions"]
+                .execute(&ctx, json!({ "job_id": "job-123", "search": "bad\x07" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            tools["ghidra_attack_surface"]
+                .execute(&ctx, json!({ "job_id": "job-123", "band": "a".repeat(257) }))
+                .await
+                .is_err()
+        );
+        assert!(
+            tools["ghidra_decompile"]
+                .execute(&ctx, json!({ "job_id": "../bad", "addr": "0x401000" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            tools["ghidra_decompile"]
+                .execute(&ctx, json!({ "job_id": "job-123", "addr": "../0x401000" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            tools["ghidra_strings"]
+                .execute(&ctx, json!({ "job_id": "job-123", "min_length": 6 }))
+                .await
+                .is_ok()
+        );
+
+        // Context cancellation stops slow request promptly
+        let cancel_tok = CancellationToken::new();
+        let cancel_ctx = Context::with_cancel(cancel_tok.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            cancel_tok.cancel();
+        });
+        let cancel_err = tools["ghidra_job"]
+            .execute(&cancel_ctx, json!({ "job_id": "slow-job" }))
+            .await
+            .unwrap_err();
+        assert!(cancel_err.contains("canceled"), "{cancel_err}");
+
+        // Verify mock server saw Bearer token
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.headers.get("authorization").map(String::as_str) == Some("Bearer ghidra-secret-token"))
+        );
+    }
 }

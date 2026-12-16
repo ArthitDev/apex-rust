@@ -114,13 +114,25 @@ pub struct FnTool {
     name: String,
     description: String,
     schema: Value,
-    f: Box<dyn Fn(Value) -> ToolFuture + Send + Sync>,
+    f: Box<dyn Fn(Context, Value) -> ToolFuture + Send + Sync>,
 }
 
 impl FnTool {
     pub(crate) fn build(
         spec: (String, String, Value),
         f: impl Fn(Value) -> ToolFuture + Send + Sync + 'static,
+    ) -> Arc<dyn CoreTool> {
+        Arc::new(Self {
+            name: spec.0,
+            description: spec.1,
+            schema: spec.2,
+            f: Box::new(move |_ctx, input| f(input)),
+        })
+    }
+
+    pub(crate) fn build_ctx(
+        spec: (String, String, Value),
+        f: impl Fn(Context, Value) -> ToolFuture + Send + Sync + 'static,
     ) -> Arc<dyn CoreTool> {
         Arc::new(Self {
             name: spec.0,
@@ -142,8 +154,8 @@ impl CoreTool for FnTool {
     fn input_schema(&self) -> Value {
         self.schema.clone()
     }
-    async fn execute(&self, _ctx: &Context, input: Value) -> Result<String, String> {
-        (self.f)(input).await
+    async fn execute(&self, ctx: &Context, input: Value) -> Result<String, String> {
+        (self.f)(ctx.clone(), input).await
     }
 }
 
@@ -1961,6 +1973,11 @@ Current task goal: {{.Goal}}
 Do not fabricate findings; answer only from real data returned by tools."#;
 
 #[cfg(test)]
+pub(crate) fn test_offline_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
+    tests::offline_ctx(tmp)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use apex_agent::budget::BudgetRound;
@@ -2160,7 +2177,7 @@ mod tests {
         }
     }
 
-    fn offline_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
+    pub(super) fn offline_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_test")

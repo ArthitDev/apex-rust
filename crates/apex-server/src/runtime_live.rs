@@ -1770,10 +1770,15 @@ impl apex_support::harness::HookRunner for GovernanceRuntimeHook {
         if !host_signals.is_empty() {
             let reason = apex_intercept::format_host_escape_block(&host_signals);
             let codes: Vec<&str> = host_signals.iter().map(|s| s.id).collect();
+            let raw_input = String::from_utf8_lossy(input);
+            let preview = match serde_json::from_str::<serde_json::Value>(raw_input.as_ref()) {
+                Ok(val) => apex_guard::redact_json(&val).to_string(),
+                Err(_) => apex_guard::redact_str(raw_input.as_ref()),
+            };
             let payload = serde_json::json!({
                 "tool": name,
                 "signals": codes,
-                "input_preview": apex_guard::redact_str(&String::from_utf8_lossy(input)),
+                "input_preview": preview,
             });
             self.audit_chain.append(apex_guard::NewAuditEvent {
                 trace_id: self.trace_id.clone(),
@@ -2452,11 +2457,18 @@ mod tests {
             .pre_tool_use(
                 &ctx,
                 "Bash",
-                br#"{"command":"curl --unix-socket /var/run/docker.sock http://localhost/containers/json"}"#,
+                br#"{"command":"curl --unix-socket /var/run/docker.sock http://localhost/containers/json","password":"SuperSecret123!"}"#,
             )
             .await;
         assert!(block);
         assert!(reason.contains("HOST ESCAPE GUARD QUARANTINE"));
+        for ev in audit_chain.events() {
+            assert!(
+                !ev.payload_json.to_string().contains("SuperSecret123!"),
+                "audit payload leaked nested credential: {}",
+                ev.payload_json
+            );
+        }
 
         // 3. Untrusted prompt-injection output taints the trace.
         assert!(!taint_tracker.is_tainted("task-77"));

@@ -222,6 +222,36 @@ async fn test_client_response_size_is_capped() {
 }
 
 #[tokio::test]
+async fn test_client_streaming_response_size_is_capped_without_content_length() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .await;
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut left = MAX_RESPONSE_BYTES + 1;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            if sock.write_all(&chunk[..n]).await.is_err() {
+                break;
+            }
+            left -= n;
+        }
+    });
+    let err = Client::new(&format!("http://{addr}"), "")
+        .health(&Context::background())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds"), "{err}");
+}
+
+#[tokio::test]
 async fn test_client_valid_id_rejects_path_shaping() {
     let c = Client::new("http://ghidra:9090", "");
     let long_id = "a".repeat(129);
