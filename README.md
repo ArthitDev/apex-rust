@@ -33,6 +33,7 @@ The backend is a Rust workspace (edition 2024) on PostgreSQL; the dashboard is N
 
 **Agents and planning**
 - Planner, worker, main-agent and reporter roles with per-task and per-intent token/turn budgets.
+- Server-backed live role tools (`role_tools` in [`agent_tools.rs`](crates/apex-server/src/agent_tools.rs), [`agent_tools_extra.rs`](crates/apex-server/src/agent_tools_extra.rs), [`agent_builtin_tools.rs`](crates/apex-server/src/agent_builtin_tools.rs), and [`tool_registry.rs`](crates/apex-server/src/tool_registry.rs)) covering exploration graph/goals, assets/scope, task brief, mutation leases, credentials, coverage, `network_access`, `ask_operator`, traces/digests/knowledge, ingest/Ghidra, white-box/memory, skills, traffic, and MCP.
 - A mentor that steers stalled workers (poll, failure and repeat loops) before a guard ends the run.
 - Dual graphs: an **asset graph** shared across tasks and an **exploration graph** recording one task's history ([architecture](docs/architecture/ARCHITECTURE.th.md)).
 - Embedded MITRE ATT&CK, OWASP WSTG, CWE and CAPEC knowledge; [skills](skills/) for recon, SAST, Nuclei, Ghidra, REA and more.
@@ -104,8 +105,13 @@ Rust code contains Unix-only parts, so build and test on Linux or in a container
 
 ```sh
 scripts/verify.sh                 # what CI runs; --full adds workspace tests and the web build
+cargo check --workspace --tests
+cargo test -p apex-server --lib
 cargo test --workspace            # set APEX_TEST_DATABASE_URL to include PostgreSQL tests
+node scripts/verify-roadmap.mjs --mode repo
 ```
+
+**Live sandbox & egress testing:** Under `APEX_SANDBOX=required`, `apex-egress-<id>` loads `APEX_NEVER_CIDRS` from `proxy_never_list` ([`docker.rs`](crates/apex-sandbox/src/docker.rs)), which blocks `egress-net`, `apex-task-<id>`, Docker bridge gateways, RFC 1918, loopback, link-local, and metadata ranges even when added to Task Scope. A local container attached to `egress-net` is therefore denied by design. Use a targetless task to verify live planner/worker dispatch and server-backed tool wiring (zero unknown tools), or an authorized target outside Docker networks and denied CIDRs in Task Scope to test real HTTP/banner responses; never weaken `APEX_NEVER_CIDRS` or the egress policy for local demos (see [Sandbox](docs/security/SANDBOX.th.md) and [Operations](docs/operations/OPS.th.md)).
 
 Web checks need Node.js 20 or newer:
 

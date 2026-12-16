@@ -33,6 +33,7 @@ APEX ใช้ทีมเอเจนต์ LLM ทดสอบเป้าห�
 
 **เอเจนต์และการวางแผน**
 - บทบาท Planner, Worker, Main agent และ Reporter พร้อมงบโทเคน/จำนวนรอบต่อ Task และต่อ Intent
+- ชุดเครื่องมือฝั่งเซิร์ฟเวอร์สำหรับรันจริง (`role_tools` ใน [`agent_tools.rs`](crates/apex-server/src/agent_tools.rs), [`agent_tools_extra.rs`](crates/apex-server/src/agent_tools_extra.rs), [`agent_builtin_tools.rs`](crates/apex-server/src/agent_builtin_tools.rs) และ [`tool_registry.rs`](crates/apex-server/src/tool_registry.rs)) ครอบคลุม Exploration graph/เป้าหมาย, Assets/ขอบเขต, Task brief, Leases, ข้อมูลรับรอง, Coverage, `network_access`, `ask_operator`, Trace/Digest/Knowledge, Ingest/Ghidra, White-box/Memory, Skills, ทราฟฟิก และ MCP
 - Mentor ช่วยดึง Worker ที่วนซ้ำ (Poll, Failure, Repeat loop) กลับมาก่อนที่ Guard จะหยุดงาน
 - กราฟคู่: **Asset graph** ที่ใช้ร่วมกันข้าม Task และ **Exploration graph** ที่บันทึกประวัติของแต่ละ Task ([สถาปัตยกรรม](docs/architecture/ARCHITECTURE.th.md))
 - ฝังฐานความรู้ MITRE ATT&CK, OWASP WSTG, CWE และ CAPEC มาในตัว พร้อม [Skills](skills/) สำหรับ Recon, SAST, Nuclei, Ghidra, REA และอื่นๆ
@@ -104,8 +105,13 @@ cd web && npm ci && npm run dev                                      # แดช
 
 ```sh
 scripts/verify.sh                 # ชุดเดียวกับ CI; --full เพิ่ม workspace tests และ web build
+cargo check --workspace --tests
+cargo test -p apex-server --lib
 cargo test --workspace            # ตั้ง APEX_TEST_DATABASE_URL เพื่อรวมเทสต์ PostgreSQL
+node scripts/verify-roadmap.mjs --mode repo
 ```
+
+**การทดสอบ Live Sandbox และข้อจำกัด Egress:** เมื่อเปิด `APEX_SANDBOX=required` คอนเทนเนอร์ `apex-egress-<id>` จะรับค่า `APEX_NEVER_CIDRS` จาก `proxy_never_list` ([`docker.rs`](crates/apex-sandbox/src/docker.rs)) ซึ่งบล็อก `egress-net`, `apex-task-<id>`, Gateway ของ Docker bridge, RFC 1918, Loopback, Link-local และ Metadata แม้ว่าจะอนุมัติใน Task Scope แล้วก็ตาม ดังนั้นคอนเทนเนอร์เป้าหมายในเครื่องที่ต่อเข้ากับ `egress-net` จะยังถูกปฏิเสธโดยออกแบบ ให้ใช้ Task แบบไม่มีเป้าหมาย (Targetless) เพื่อทดสอบ Planner/Worker และการเชื่อม Tool จริง (ไม่มี Unknown tools) หรือใช้เป้าหมายที่ได้รับอนุญาตซึ่งอยู่นอกเครือข่าย Docker และช่วง CIDR ต้องห้ามใน Task Scope สำหรับทดสอบ HTTP/Banner จริง และห้ามลดความเข้มงวดของ `APEX_NEVER_CIDRS` หรือนโยบาย Egress เพื่อทำ Demo ในเครื่อง (ดู [Sandbox](docs/security/SANDBOX.th.md) และ [ปฏิบัติการ](docs/operations/OPS.th.md))
 
 ฝั่งเว็บต้องใช้ Node.js 20 ขึ้นไป
 

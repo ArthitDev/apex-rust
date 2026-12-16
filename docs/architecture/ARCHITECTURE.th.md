@@ -23,7 +23,7 @@ Anchors ผูก Finding เข้ากับ Assets ที่ใช้พิ�
 | `crates/apex-config` | อ่านไฟล์ Config + Env | `path`, `load`, `postgres_dsn`, `skill_dir`, `key_dir`, `redact` (Env ชนะไฟล์) |
 | `crates/apex-db` | Persistence ทั้งหมด | `DB`, Stores ที่เป็นอิสระจาก Manager; คอลัมน์ลับเข้ารหัส AES-256-GCM ใน `crates/apex-db/src/secrets.rs` |
 | `crates/apex-agent` | บทบาท LLM และเครื่องมือ | `goals`, `planner`, `worker`, `mainagent`, `retester`; `ToolSet` ใน `tools.rs`; `toolcatalog.rs` |
-| `server` (`apex-server`) | HTTP API + Orchestration | Router (~270 routes), `Manager`, `Engine`, JWT auth, SSE broadcaster |
+| `server` (`apex-server`) | HTTP API + Orchestration + Live Tools | Router (~270 routes), `Manager`, `Engine`, JWT auth, SSE broadcaster, live tool wiring (`crates/apex-server/src/agent_tools.rs`, `crates/apex-server/src/agent_tools_extra.rs`, `crates/apex-server/src/agent_builtin_tools.rs`, `crates/apex-server/src/tool_registry.rs`) |
 | `traffic` (`apex-traffic`) | Recording proxy | MITM proxy, Replay, Rewrite rules, Body archive (SQLite FTS5) |
 | `evidence` (`apex-evidence`) | คลังหลักฐาน | Snapshot Request/Response ที่ผูกกับ Findings |
 | `intercept` (`apex-intercept`) | ประตูอนุมัติ (Approval gate) | Judge, Argv grammar, Target gate, Pins, Risk scoring (`PreToolUse` hook) |
@@ -48,6 +48,24 @@ Frontend อยู่ใน `web/` (Next.js 16, React 19) และ build เป
 6. **เครื่องมือและทราฟฟิก:** Shell และ HTTP/WebFetch วิ่งผ่าน Recording proxy และ Egress governor โดย HTTP client ของแพลตฟอร์มใช้ Target gate / pinned dial (`crates/apex-intercept/src/target_dial.rs`) และตรวจ Redirect ซ้ำเมื่อมีการ Redirect หรือตอน Dial จริง (หากวิ่งผ่าน Proxy จะตรวจ Pin ด้วยชื่อเท่านั้นเพราะ Proxy เป็นผู้เปิด Socket เอง)
 7. **Findings:** `addFinding` บันทึก Severity, Class, Confidence และ Asset references; `crates/apex-db/src/findings.rs` ทำ Deduplication และผูกหลักฐานจากทราฟฟิก (`crates/apex-traffic/src/evidence.rs`, `crates/apex-db/src/finding_traffic.rs`)
 8. **การปิดงาน:** `prove_goal` ทำเครื่องหมายว่า Goal บรรลุแล้ว เมื่อครบทุก Goal Task จะปิดตัวลง (`goal_met` ถูกปิดไว้โดยค่าเริ่มต้นเพื่อป้องกันการข้ามการพิสูจน์)
+
+### 3.1 การเชื่อม Tool ฝั่งเซิร์ฟเวอร์สำหรับ Live Agents
+
+ขณะรันจริง (`crates/apex-server/src/runtime_live.rs`) ฟังก์ชัน `role_tools` (`crates/apex-server/src/agent_tools.rs`) และ `ToolRegistry::resolve` (`crates/apex-server/src/tool_registry.rs`) จะประกอบและกรองชุด Tool ต่อบทบาท (`planner`, `worker`, `mainagent` รวมถึง `conversation_role_tools` สำหรับการสนทนาเดี่ยว) โดยใช้ Schema และ Description จาก Catalog เดียวกันกับ DB seeds — แหล่งข้อมูลหลักอยู่ที่ `crates/apex-server/src/agent_tools.rs`, `crates/apex-server/src/agent_tools_extra.rs`, `crates/apex-server/src/agent_builtin_tools.rs` และ `crates/apex-server/src/tool_registry.rs`:
+
+| หมวดหมู่เครื่องมือ | ตัวอย่าง Tool หลัก | บทบาทที่เชื่อม |
+| :--- | :--- | :--- |
+| **Graph & Goals** | `graph_overview`, `list_findings`, `list_facts`, `node_detail`, `list_goals`, `add_intent`, `prove_goal`, `goal_met`, `record_fact`, `report_finding` | `planner`, `worker`, `mainagent` (แยกสิทธิ์อ่าน/เขียนตามบทบาท) |
+| **Assets, Scope & Network** | `list_assets`, `list_companies`, `add_company_scope`, `add_task_scope`, `list_untested_assets`, `insert_assets`, `network_access` | `planner`, `worker`, `mainagent` |
+| **Coordination, Leases, Creds & Coverage** | `task_brief`, `lease_status`, `wait_for_lease`, `get_intent_context`, `record_coverage`, `save_task_credential`, `list_task_credentials`, `ask_operator` | `planner` (leases), `worker` |
+| **Traces, Digests & Knowledge** | `knowledge_lookup`, `expand_digest`, `get_worker_output`, `get_worker_trace`, `search_all_worker_traces`, `list_worker_traces` | `planner`, `worker`, `mainagent` |
+| **Planner & Mainagent Controls** | `upsert_hypothesis`, `record_capability`, `report_planning_wait`, `list_planning_continuations`, `kill_work`, `steer_work`, `add_hint`, `set_goals`, `set_constraints` | `planner`, `mainagent` |
+| **Ingest & Ghidra Sidecar** | `ingest_bbot`, `ingest_scan_output`, `ghidra_status`, `ghidra_analyze`, `ghidra_job`, `ghidra_functions`, `ghidra_decompile`, `ghidra_strings`, `ghidra_attack_surface` | `worker` |
+| **Semantic Memory & White-box** | `ingest_source_routes`, `correlate_code_traffic`, `recall_similar_memory` | `planner`, `worker` |
+| **Sandbox, Workspace Files & Web** | `Bash` (ผ่าน Sandbox), `Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch`, `web_search` | `planner` (Read/Glob/Grep + Web), `worker` (ทั้งหมด) |
+| **Registry / Skills / Traffic / MCP** | `Skill`, `list_skills`, `bind_finding_traffic`, `get_finding_traffic`, `traffic_surface`, `diff_identity`, custom tools, `mcp__*` | ตามการผูกสิทธิ์ใน `ToolRegistry::resolve` |
+
+Tool ที่คืนข้อมูลจากภายนอก/เป้าหมาย (เช่น `list_assets`, `task_brief`, `get_worker_trace`, `knowledge_lookup`, `ingest_*`, `ghidra_*`) ถูกกันไว้นอก `trusted_tool_names()` เพื่อให้อยู่ภายใต้ Untrusted-output boundary ตามปกติ และตรวจสัญญาการเชื่อม Tool ได้ด้วย `cargo test -p apex-server --lib`
 
 ## 4. การควบคุมการทำงาน (Execution Control)
 

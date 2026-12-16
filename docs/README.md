@@ -33,7 +33,7 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`ARCHITECTURE.th.md`](architecture/ARCHITECTURE.th.md) | แผนผังสถาปัตยกรรมระดับโค้ดและ Trust boundaries |
+| [`ARCHITECTURE.th.md`](architecture/ARCHITECTURE.th.md) | แผนผังสถาปัตยกรรมระดับโค้ด, การเชื่อม Live Agent Tools และ Trust boundaries |
 | [`FRONTEND_PARITY_REPORT.md`](architecture/FRONTEND_PARITY_REPORT.md) | รายงานตรวจความสอดคล้อง API/SSE/Branding ระหว่าง `web/` กับ `apex-server` |
 | [`OPS.th.md`](operations/OPS.th.md) | การปฏิบัติการ ลำดับความสำคัญของการตั้งค่า การสำรองข้อมูล และการหมุนเวียนกุญแจ |
 | [`local-systemd-deployment.th.md`](operations/local-systemd-deployment.th.md) | การติดตั้งและรันด้วย systemd บนเครื่องเซิร์ฟเวอร์ |
@@ -50,7 +50,7 @@
 
 | เอกสาร | รายละเอียด |
 | :--- | :--- |
-| [`SANDBOX.th.md`](security/SANDBOX.th.md) | สถาปัตยกรรม Container Sandbox |
+| [`SANDBOX.th.md`](security/SANDBOX.th.md) | สถาปัตยกรรม Container Sandbox และข้อจำกัด Egress สำหรับการทดสอบในเครื่อง |
 | [`sandbox-runtime-evaluation.th.md`](security/sandbox-runtime-evaluation.th.md) | การประเมิน Sandbox Runtime แบบต่างๆ |
 | [`bubblewrap-backend-plan.th.md`](security/bubblewrap-backend-plan.th.md) | แผนการรองรับ Bubblewrap backend |
 | [`MCP-CONTAINERS.th.md`](security/MCP-CONTAINERS.th.md) | การรัน MCP servers ภายในคอนเทนเนอร์ |

@@ -13,7 +13,7 @@ comparison data, not current branding.
 ## Layout
 
 - `crates/apex-cli` — `apex` binary (flags `-addr`, `-data`, `-proxy`, …)
-- `crates/apex-server` — Axum HTTP API, router, handlers, orchestration, agent session
+- `crates/apex-server` — Axum HTTP API, router, handlers, orchestration, agent session, live tool wiring (`agent_tools.rs`, `agent_tools_extra.rs`, `agent_builtin_tools.rs`, `tool_registry.rs`)
 - `crates/apex-agent` — planner / worker / main agent / tools / prompt rendering
 - `crates/apex-db` — persistence, `schema.sql`, numbered `migrations/*.sql`
 - `crates/apex-traffic` — recording/MITM/SOCKS5 proxy, replay, raw TCP/UDP store
@@ -63,6 +63,18 @@ The workspace contains Unix-only code (`std::fs::Permissions::from_mode`,
 `tokio::net::UnixStream`, etc.), so `cargo check`/`cargo test` for `apex-server`,
 `apex-agent`, `apex-sandbox` and `apex-traffic` do not build on Windows. Use a
 Linux/CI environment (or a Linux cross-check target) to verify Rust changes.
+
+Roadmap & bilingual-doc checks (Node.js 20+):
+
+```sh
+node scripts/verify-roadmap.mjs --mode repo
+```
+
+### Live tool wiring & sandbox egress testing
+
+- **Tool wiring source of truth:** Live role tools (`planner`, `worker`, `mainagent`, plus `conversation_role_tools`) are wired in `crates/apex-server/src/agent_tools.rs`, `crates/apex-server/src/agent_tools_extra.rs`, and `crates/apex-server/src/agent_builtin_tools.rs`, and resolved/filtered through `crates/apex-server/src/tool_registry.rs` (`ToolRegistry::resolve`, skills, traffic tools, custom tools, and MCP). Verify contracts with `cargo check --workspace --tests` and `cargo test -p apex-server --lib`.
+- **Docker egress testing limitation:** Under Docker sandbox mode, `proxy_never_list` (`crates/apex-sandbox/src/docker.rs`, `crates/apex-sandbox/src/never.rs`) passes `APEX_NEVER_CIDRS` to `apex-egress-proxy`, blocking RFC 1918, loopback, link-local, metadata, NAT64, bridge gateways, `apex-task-<id>`, and `egress-net` subnets even if added to Task Scope. A local target container attached to `egress-net` is therefore still denied.
+- **Safe E2E verification:** Run a targetless task to exercise live planner/worker dispatch and server-backed tool wiring (expecting zero unknown tools). To verify real HTTP or banner responses, test against an authorized target outside Docker networks and never-listed CIDRs, approved in Task Scope. Never weaken `APEX_NEVER_CIDRS` or egress policy for local demos.
 
 ## Conventions
 

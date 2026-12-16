@@ -88,4 +88,7 @@ docker compose restart apex
 - `GET /api/health` — สถานะระบบ เวอร์ชัน และสุขภาพ Provider
 - `GET /api/logs`, `GET /api/logs/stream` — Log sink แบบ Live (ดูใน **System → Logs**)
 - `scripts/verify.sh` — รัน CI checks ในเครื่อง (`--full` เพิ่ม workspace tests ครบชุดและ Web static build, `--security` รัน `cargo audit`)
+- `cargo check --workspace --tests` และ `cargo test -p apex-server --lib` — ตรวจสอบการคอมไพล์ทั้ง Workspace และ Unit/Contract tests ของฝั่ง Server รวมถึงการเชื่อม Tool ของ Live agents (`crates/apex-server/src/agent_tools.rs`, `crates/apex-server/src/agent_tools_extra.rs`)
 - `cargo test --workspace` — รันการทดสอบทั้งหมด (ตั้งค่า `APEX_TEST_DATABASE_URL` เพื่อให้เทสต์ที่ต้องใช้ PostgreSQL ทำงานด้วย)
+- `node scripts/verify-roadmap.mjs --mode repo` — ตรวจความสอดคล้องของ Migration, Docker digest pinning, GitHub Action และ Path ในเอกสาร
+- **การทดสอบ Live E2E ภายใต้ Sandbox:** ใช้ Task แบบไม่มีเป้าหมาย (Targetless) เพื่อตรวจว่า Planner/Worker เรียก Tool จริงได้ครบโดยไม่มี Unknown tools ส่วนการทดสอบ HTTP/Banner จริงต้องใช้เป้าหมายที่ได้รับอนุญาตซึ่งอยู่นอกเครือข่าย Docker (`egress-net` และช่วง CIDR ภายในถูกบล็อกโดย `APEX_NEVER_CIDRS` ตามออกแบบ) ดูรายละเอียดใน [SANDBOX.th.md](../security/SANDBOX.th.md)

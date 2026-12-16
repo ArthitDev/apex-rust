@@ -33,3 +33,13 @@ Worker image มี Bash, curl, DNS utilities, Git, jq, Nmap และ Python �
 - **Kernel-backed kill-switch:** Worker รัน `apex-exec-wrap --init` เป็น PID 1 และเมื่อสั่ง `POST /v1/tasks/{id}/kill` Runner จะรัน `apex-exec-wrap --kill-uid 10001` สแกน `/proc` โดยตรง (เอาชนะ `setsid`, `nohup`, double-fork และ `trap '' TERM`) และบังคับลบคอนเทนเนอร์หากยังมี Process ค้างอยู่
 - **No scope drift (`approved_by_operator`):** เฉพาะแถว `task_scope` ที่ Operator อนุมัติ (`approved_by_operator = true`) และ `task_intercept_rules` เท่านั้นที่ให้สิทธิ์ Sandbox Egress แก่ Bash, `WebFetch` และ Shared browser ส่วนรายการที่ Agent เพิ่ม (`add_task_scope`) หรือ Auto-added (`insert_assets`) มีไว้สำหรับวัด Coverage เท่านั้น (`approved_by_operator = false`)
 - **Target-Gate Approval vs. Worker Egress:** การอนุมัติผ่าน Target-Gate เป็นการปลดล็อกเฉพาะระดับ Tool call เท่านั้น หากต้องการให้ Worker ออกเน็ตไปยังเป้าหมายได้ต้องอนุมัติใน Task Scope (`POST /api/tasks/{id}/scope`) ด้วย โดยสามารถตรวจสอบนโยบายและ Log ล่าสุดของ Proxy ได้ที่ `GET /api/tasks/{id}/egress`
+
+## ข้อจำกัดการทดสอบ Target บนเครือข่าย Docker ในเครื่อง (Local Docker Egress Limitation)
+
+ภายใต้โหมด Docker Sandbox ฟังก์ชัน `proxy_never_list` (`crates/apex-sandbox/src/docker.rs`) ร่วมกับ `NEVER_CIDRS` (`crates/apex-sandbox/src/never.rs`) จะส่งค่า `APEX_NEVER_CIDRS` ไปยัง `crates/apex-egress-proxy/src/main.rs` โดยรวม Subnet ของ `egress-net`, `apex-task-<id>`, Gateway ของ Docker bridge, RFC 1918, Loopback, Link-local, Cloud metadata และ NAT64 ไว้ทั้งหมด:
+
+- **ผลกระทบต่อ Target Container ในเครื่อง:** คอนเทนเนอร์เป้าหมายที่ต่อเข้ากับเครือข่าย Docker `egress-net` (หรืออยู่ใน Subnet ของ Docker bridge / Private range) **จะยังคงถูก Egress Proxy ปฏิเสธโดยออกแบบ** แม้จะเพิ่มโฮสต์หรือ IP นั้นลงใน Task Scope (`approved_by_operator = true`) แล้วก็ตาม
+- **แนวทางทดสอบ E2E ที่ปลอดภัย:**
+  - **ทดสอบการเชื่อม Tool และ Loop ของ Planner/Worker:** ใช้ Task แบบไม่มีเป้าหมาย (Targetless task) เพื่อตรวจสอบการจ่ายงาน, การเรียก Server-backed tools และการบังคับใช้ Guard โดยไม่มี Unknown tools
+  - **ทดสอบการตอบสนอง HTTP/Banner จริง:** ใช้เป้าหมายที่ได้รับอนุญาตซึ่งอยู่นอกเครือข่าย Docker และไม่อยู่ในรายการ CIDR ต้องห้าม โดยอนุมัติไว้ใน Task Scope อย่างชัดเจน
+  - **ห้ามลดความเข้มงวดของนโยบาย:** อย่าแก้ไขหรือลดทอน `APEX_NEVER_CIDRS` หรือ Policy ของ Egress Proxy เพียงเพื่อทดสอบ Demo ในเครื่อง
