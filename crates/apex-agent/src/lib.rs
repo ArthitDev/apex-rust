@@ -64,6 +64,7 @@ pub mod spill;
 pub mod task_brief;
 pub mod taskclock;
 pub mod terminalreason;
+pub mod todos;
 pub mod toolcatalog;
 pub mod toolrag;
 pub mod tools;

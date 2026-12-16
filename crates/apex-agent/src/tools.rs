@@ -7,12 +7,16 @@ use serde_json::{Map, Value, json};
 use crate::core::{
     id_prop, int_prop, obj_schema, str_prop, ApexAssetStore, ApexCompanyStore, ApexCoreTool,
     ApexExplorationStore, ApexFactItem, ApexIntentItem, ApexNode, ApexRecordFindingInput,
-    ApexSpecTool, ApexToolResult, ApexTrafficRef, KIND_FACT, KIND_FINDING,
+    ApexSpecTool, ApexTodoStore, ApexToolResult, ApexTrafficRef, KIND_FACT, KIND_FINDING,
     KIND_GOAL, KIND_HINT, KIND_INTENT, REL_DERIVED_FROM, REL_PROVES,
 };
 use crate::finding_fingerprint::fingerprint_duplicate;
 use crate::finding_recorder::ApexFindingRecorder;
 use crate::triage::ApexTriageClient;
+use crate::todos::{
+    TODO_WRITE_DESCRIPTION, TODO_WRITE_TOOL_NAME, format_todo_write_result,
+    parse_todo_write_input, todo_write_input_schema,
+};
 use crate::network_access::network_access_tool;
 use crate::knowledge_tool::knowledge_lookup_tool;
 use crate::tools_creds::{list_task_credentials_tool, save_task_credential_tool};
@@ -340,6 +344,7 @@ struct ApexToolSetState {
     as_store: Option<Arc<ApexAssetStore>>,
     cs_store: Option<Arc<ApexCompanyStore>>,
     finding_recorder: Option<Arc<dyn ApexFindingRecorder>>,
+    todos: Option<Arc<ApexTodoStore>>,
     triage: Option<Arc<dyn ApexTriageClient>>,
     enrich: Option<Arc<dyn ApexEnrichTrigger>>,
     worker: String,
@@ -401,6 +406,14 @@ impl ApexToolSet {
 
     pub fn set_finding_recorder(&self, r: Option<Arc<dyn ApexFindingRecorder>>) {
         self.inner.write().unwrap().finding_recorder = r;
+    }
+
+    pub fn set_todos(&self, todos: Option<Arc<ApexTodoStore>>) {
+        self.inner.write().unwrap().todos = todos;
+    }
+
+    pub fn todos(&self) -> Option<Arc<ApexTodoStore>> {
+        self.inner.read().unwrap().todos.clone()
     }
 
     pub fn set_triage(&self, t: Option<Arc<dyn ApexTriageClient>>) {
@@ -2018,6 +2031,28 @@ impl ApexToolSet {
         })
     }
 
+    pub fn todo_write(&self) -> Arc<dyn ApexCoreTool> {
+        let ts = self.clone();
+        let fallback = Arc::new(ApexTodoStore::new());
+        Arc::new(ApexSpecTool {
+            name: TODO_WRITE_TOOL_NAME.to_string(),
+            description: TODO_WRITE_DESCRIPTION.to_string(),
+            input_schema: todo_write_input_schema(),
+            read_only: false,
+            concurrency_safe: false,
+            accepts_raw_input: false,
+            run: Arc::new(move |input, _tc| {
+                let items = match parse_todo_write_input(&input) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(ApexToolResult::errorf(e)),
+                };
+                let store = ts.todos().unwrap_or_else(|| Arc::clone(&fallback));
+                store.set(items.clone());
+                json_result(&format_todo_write_result(&items))
+            }),
+        })
+    }
+
     pub fn planner_tools(&self) -> Vec<Arc<dyn ApexCoreTool>> {
         vec![
             self.network_access(),
@@ -2042,6 +2077,7 @@ impl ApexToolSet {
             self.goal_met(),
             self.kill_work_tool(),
             self.steer_work_tool(),
+            self.todo_write(),
             self.add_finding(),
             self.list_companies(),
             self.list_assets(),

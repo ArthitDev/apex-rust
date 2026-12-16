@@ -614,6 +614,50 @@ fn describe_trigger(t: &apex_agent::planner::ApexTriggerEvent) -> String {
     s
 }
 
+pub(crate) fn task_todos_to_apex(
+    rows: &[apex_db::task_todos::TaskTodo],
+) -> Vec<apex_agent::core::ApexTodo> {
+    rows.iter()
+        .filter_map(|r| {
+            apex_agent::core::ApexTodoStatus::parse(&r.status).map(|status| {
+                apex_agent::core::ApexTodo {
+                    content: r.content.clone(),
+                    status,
+                }
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn build_planner_round_input(
+    goal: &str,
+    triggers: &[apex_agent::planner::ApexTriggerEvent],
+    todos: &[apex_db::task_todos::TaskTodo],
+    exploration_id: i64,
+    ctx: &AgentContext,
+    clock: apex_agent::taskclock::TaskClock,
+) -> String {
+    let mut input = format!("Task goal: {}\n", goal);
+    if !triggers.is_empty() {
+        input.push_str("\nWhat changed since the last round:\n");
+        for t in triggers {
+            input.push_str(&describe_trigger(t));
+            input.push('\n');
+        }
+    }
+    input.push_str(
+        "\nRead the graph (graph_overview), then dispatch intents, prove goals or finish.",
+    );
+    let apex_todos = task_todos_to_apex(todos);
+    if !apex_todos.is_empty() {
+        let env = apex_agent::core::ApexDataEnvelope::new(format!("plan-{exploration_id}"));
+        input.push_str(&apex_agent::planner::render_planner_todos(&apex_todos, &env));
+    }
+    input.push_str(&apex_agent::budget::planner_budget_block(ctx));
+    input.push_str(&apex_agent::taskclock::planner_time_budget_block_now(clock));
+    input
+}
+
 /// Keeps a resumed main-agent history bounded and starting at a user turn.
 fn trim_history(mut msgs: Vec<llm::Message>, max: usize) -> Vec<llm::Message> {
     if msgs.len() > max {
@@ -863,10 +907,8 @@ impl AgentBackend for LlmAgentBackend {
     }
 
     async fn plan(&self, req: PlanRequest) -> Result<PlanOutcome, String> {
-        use apex_agent::budget::{planner_budget_block, planner_turn_cap};
-        use apex_agent::taskclock::{
-            clamp_max_duration, planner_time_budget_block_now, task_clock_from,
-        };
+        use apex_agent::budget::planner_turn_cap;
+        use apex_agent::taskclock::{clamp_max_duration, task_clock_from};
         let env = self.env()?;
         let task = &req.task;
         if task.exploration_id <= 0 {
@@ -921,19 +963,21 @@ impl AgentBackend for LlmAgentBackend {
         // untrustedDataRules after the rendered body (agent/planner.go
         // plannerSystem) so a custom DB prompt can never drop it.
         system.push_str(apex_agent::untrusted_prompt::UNTRUSTED_DATA_RULES);
-        let mut input = format!("Task goal: {}\n", task.goal);
-        if !req.triggers.is_empty() {
-            input.push_str("\nWhat changed since the last round:\n");
-            for t in &req.triggers {
-                input.push_str(&describe_trigger(t));
-                input.push('\n');
+        let stored_todos = match self.db.load_task_todos(task.id).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                warn!(task_id = task.id, err = %e, "[planner] failed to load task_todos");
+                Vec::new()
             }
-        }
-        input.push_str(
-            "\nRead the graph (graph_overview), then dispatch intents, prove goals or finish.",
+        };
+        let input = build_planner_round_input(
+            &task.goal,
+            &req.triggers,
+            &stored_todos,
+            task.exploration_id,
+            &req.ctx,
+            clock,
         );
-        input.push_str(&planner_budget_block(&req.ctx));
-        input.push_str(&planner_time_budget_block_now(clock));
 
         let window = llm.compaction_window().await;
         let max_tokens = llm.max_tokens().await.max(0) as usize;
@@ -2494,5 +2538,55 @@ mod tests {
         let verify = audit_chain.verify();
         assert!(verify.valid);
         assert!(verify.checked >= 3);
+    }
+
+    #[test]
+    fn planner_round_input_renders_stored_todos_across_rounds() {
+        let ctx = AgentContext::background();
+        let clock = apex_agent::taskclock::TaskClock::default();
+
+        // Empty todos: omits todo block
+        let empty = build_planner_round_input("Audit target", &[], &[], 7, &ctx, clock);
+        assert!(empty.contains("Task goal: Audit target"));
+        assert!(!empty.contains("planner_todos"));
+
+        // Stored todos: renders using render_planner_todos inside UNTRUSTED_DATA envelope
+        let now = chrono::Utc::now();
+        let rows = vec![
+            apex_db::task_todos::TaskTodo {
+                id: 1,
+                task_id: 42,
+                position: 0,
+                content: "Step 1: obtain JWT".into(),
+                status: "completed".into(),
+                created_at: now,
+                updated_at: now,
+            },
+            apex_db::task_todos::TaskTodo {
+                id: 2,
+                task_id: 42,
+                position: 1,
+                content: "Step 2: replay against /admin".into(),
+                status: "in_progress".into(),
+                created_at: now,
+                updated_at: now,
+            },
+            apex_db::task_todos::TaskTodo {
+                id: 3,
+                task_id: 42,
+                position: 2,
+                content: "Step 3: dump flag".into(),
+                status: "pending".into(),
+                created_at: now,
+                updated_at: now,
+            },
+        ];
+        let rendered = build_planner_round_input("Audit target", &[], &rows, 7, &ctx, clock);
+        assert!(rendered.contains("planner_todos"));
+        assert!(rendered.contains("nonce=plan-7"));
+        assert!(rendered.contains("✔ Step 1: obtain JWT"));
+        assert!(rendered.contains("▶ Step 2: replay against /admin"));
+        assert!(rendered.contains("☐ Step 3: dump flag"));
+        assert!(rendered.contains("TodoWrite"));
     }
 }

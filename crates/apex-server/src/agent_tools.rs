@@ -207,6 +207,7 @@ pub fn descriptor(name: &str) -> Option<(String, String, Value)> {
         "list_planning_continuations" => ts.list_planning_continuations(),
         "kill_work" => ts.kill_work_tool(),
         "steer_work" => ts.steer_work_tool(),
+        "TodoWrite" => ts.todo_write(),
         "add_hint" => ts.add_hint(),
         "set_goals" => ts.set_goals(),
         "set_constraints" => ts.set_constraints(),
@@ -1788,6 +1789,9 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, false, false, false,
             ));
+            if role == "pentest" {
+                tools.push(crate::agent_tools_extra::todo_write_tool(c));
+            }
         }
         "reporter" => {
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
@@ -1803,6 +1807,9 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
                 c, false, false, false,
             ));
+            if role == "planner" {
+                tools.push(crate::agent_tools_extra::todo_write_tool(c));
+            }
         }
     }
     tools
@@ -2440,6 +2447,7 @@ mod tests {
             "ingest_scan_output",
             "ghidra_status",
             "ghidra_decompile",
+            "TodoWrite",
         ] {
             assert!(
                 !trusted.contains(untrusted),
@@ -2523,6 +2531,70 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        // TodoWrite validates bounds and runs offline in session-local fallback when task_id == 0
+        let planner_tools: std::collections::HashMap<String, Arc<dyn CoreTool>> =
+            role_tools("planner", &c)
+                .into_iter()
+                .map(|t| (t.name().to_string(), t))
+                .collect();
+        let tw = planner_tools
+            .get("TodoWrite")
+            .expect("planner role_tools must expose TodoWrite");
+        assert!(tw.execute(&ctx, json!({})).await.is_err());
+        assert!(
+            tw.execute(
+                &ctx,
+                json!({ "todos": [{ "content": "x", "status": "invalid" }] })
+            )
+            .await
+            .is_err()
+        );
+        let tw_ok = tw
+            .execute(
+                &ctx,
+                json!({
+                    "todos": [
+                        { "content": "Step 1: enum", "status": "completed" },
+                        { "content": "Step 2: exploit", "status": "in_progress" }
+                    ]
+                }),
+            )
+            .await
+            .expect("TodoWrite offline fallback");
+        let tw_val: Value = serde_json::from_str(&tw_ok).expect("TodoWrite json");
+        assert_eq!(tw_val["saved"], 2);
+        assert_eq!(tw_val["completed"], 1);
+        assert_eq!(tw_val["in_progress"], 1);
+
+        // pentest and planner conversations expose TodoWrite; worker/mainagent/auto/reporter do not
+        let pentest_conv: HashSet<String> = conversation_role_tools("pentest", &c)
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert!(pentest_conv.contains("TodoWrite"));
+        let planner_conv: HashSet<String> = conversation_role_tools("planner", &c)
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert!(planner_conv.contains("TodoWrite"));
+        for role in ["worker", "mainagent"] {
+            let names: HashSet<String> = role_tools(role, &c)
+                .into_iter()
+                .map(|t| t.name().to_string())
+                .collect();
+            assert!(!names.contains("TodoWrite"), "{role} must not expose TodoWrite");
+        }
+        for role in ["worker", "auto", "reporter", "mainagent"] {
+            let names: HashSet<String> = conversation_role_tools(role, &c)
+                .into_iter()
+                .map(|t| t.name().to_string())
+                .collect();
+            assert!(
+                !names.contains("TodoWrite"),
+                "conversation {role} must not expose TodoWrite"
+            );
+        }
     }
 
     #[test]

@@ -1459,14 +1459,34 @@ impl std::fmt::Debug for ApexDeferredInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ApexTodoStatus {
     Pending,
     InProgress,
     Completed,
 }
 
-#[derive(Debug, Clone)]
+impl ApexTodoStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pending" => Some(Self::Pending),
+            "in_progress" => Some(Self::InProgress),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApexTodo {
     pub content: String,
     pub status: ApexTodoStatus,
@@ -1521,7 +1541,10 @@ impl ApexDataEnvelope {
         };
         format!(
             "<<<UNTRUSTED_DATA field={} nonce={}>>>\n{}\n<<<END_UNTRUSTED_DATA nonce={}>>>",
-            field, n, body, n
+            field,
+            n,
+            body.replace("UNTRUSTED_DATA", "apex-untrusted-marker-removed"),
+            n
         )
     }
 }

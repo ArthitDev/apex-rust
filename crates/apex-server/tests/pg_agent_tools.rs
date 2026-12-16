@@ -76,6 +76,7 @@ async fn seeding_registers_every_tool_once() {
         "list_tasks",
         "get_finding_traffic",
         "bind_finding_traffic",
+        "TodoWrite",
     ] {
         assert!(
             first.iter().any(|n| n == want),
@@ -287,4 +288,73 @@ async fn bash_is_sandbox_gated_and_fails_closed() {
         .await
         .unwrap_err();
     assert!(err.contains("timed out"), "{err}");
+}
+
+#[tokio::test]
+async fn todo_write_persists_per_task_and_respects_role_bindings() {
+    let t = apex_db::require_pg!();
+    let srv = server(&t).await;
+    let reg = srv.tools.get().cloned().expect("registry");
+    let (c1, task1) = ctx_for(&srv).await;
+    let (c2, task2) = ctx_for(&srv).await;
+    let ctx = Context::background();
+
+    let scope = |key: &str, tid: i64, eid: i64| RunScope {
+        agent_key: key.into(),
+        task_id: tid,
+        exploration_id: eid,
+        intent_id: 0,
+        session_id: format!("s-{key}-{tid}"),
+    };
+
+    let planner1 = reg
+        .resolve(&scope("planner", task1.id, task1.exploration_id), role_tools("planner", &c1))
+        .await;
+    let tw1 = find(&planner1, "TodoWrite");
+    let planner2 = reg
+        .resolve(&scope("planner", task2.id, task2.exploration_id), role_tools("planner", &c2))
+        .await;
+    let tw2 = find(&planner2, "TodoWrite");
+
+    // Worker and mainagent do not get TodoWrite.
+    let worker1: Vec<String> = reg
+        .resolve(&scope("worker", task1.id, task1.exploration_id), role_tools("worker", &c1))
+        .await
+        .into_iter()
+        .map(|tool| tool.name().to_string())
+        .collect();
+    assert!(!worker1.contains(&"TodoWrite".to_string()), "{worker1:?}");
+
+    let out = tw1
+        .execute(
+            &ctx,
+            json!({
+                "todos": [
+                    { "content": "Step 1: leak token", "status": "completed" },
+                    { "content": "Step 2: forge admin JWT", "status": "in_progress" }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["saved"], 2);
+
+    let rows1 = srv.mgr.db.load_task_todos(task1.id).await.unwrap();
+    assert_eq!(rows1.len(), 2);
+    assert_eq!(rows1[0].content, "Step 1: leak token");
+    assert_eq!(rows1[0].status, "completed");
+    assert_eq!(rows1[1].content, "Step 2: forge admin JWT");
+    assert_eq!(rows1[1].status, "in_progress");
+
+    // Task 2 stays isolated
+    assert!(srv.mgr.db.load_task_todos(task2.id).await.unwrap().is_empty());
+    tw2.execute(
+        &ctx,
+        json!({ "todos": [{ "content": "Task 2 item", "status": "pending" }] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(srv.mgr.db.load_task_todos(task1.id).await.unwrap().len(), 2);
+    assert_eq!(srv.mgr.db.load_task_todos(task2.id).await.unwrap().len(), 1);
 }

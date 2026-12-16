@@ -458,3 +458,93 @@ async fn chat_bridge_allowed_users_and_chat_task() {
         "selection must clear with the task"
     );
 }
+
+#[tokio::test]
+async fn task_todos_persist_order_and_isolate_across_tasks() {
+    use apex_db::task_todos::TaskTodoInput;
+    let t = apex_db::require_pg!();
+    let d = &t.db;
+
+    let t1 = d
+        .create_task("todo persistence task 1", "", None, 0, 0)
+        .await
+        .unwrap();
+    let t2 = d
+        .create_task("todo persistence task 2", "", None, 0, 0)
+        .await
+        .unwrap();
+
+    assert!(d.load_task_todos(t1.id).await.unwrap().is_empty());
+
+    let saved1 = d
+        .replace_task_todos(
+            t1.id,
+            &[
+                TaskTodoInput {
+                    content: "Step 1: get token".into(),
+                    status: "completed".into(),
+                },
+                TaskTodoInput {
+                    content: "Step 2: exploit SSRF".into(),
+                    status: "in_progress".into(),
+                },
+                TaskTodoInput {
+                    content: "Step 3: pivot".into(),
+                    status: "pending".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved1.len(), 3);
+    assert_eq!(saved1[0].position, 0);
+    assert_eq!(saved1[1].position, 1);
+    assert_eq!(saved1[2].position, 2);
+
+    // Task 2 has its own isolated list
+    d.replace_task_todos(
+        t2.id,
+        &[TaskTodoInput {
+            content: "Task 2 step".into(),
+            status: "pending".into(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let loaded1 = d.load_task_todos(t1.id).await.unwrap();
+    assert_eq!(loaded1.len(), 3);
+    assert!(loaded1.iter().all(|r| r.task_id == t1.id));
+
+    let loaded2 = d.load_task_todos(t2.id).await.unwrap();
+    assert_eq!(loaded2.len(), 1);
+    assert_eq!(loaded2[0].content, "Task 2 step");
+
+    // Update status scoped to task 1 position 1 does not affect task 2
+    assert!(d.update_task_todo_status(t1.id, 1, "completed").await.unwrap());
+    assert!(!d.update_task_todo_status(t1.id, 99, "completed").await.unwrap());
+    let loaded1 = d.load_task_todos(t1.id).await.unwrap();
+    assert_eq!(loaded1[1].status, "completed");
+    assert_eq!(d.load_task_todos(t2.id).await.unwrap()[0].status, "pending");
+
+    // Replacing with empty clears task 1 only
+    d.replace_task_todos(t1.id, &[]).await.unwrap();
+    assert!(d.load_task_todos(t1.id).await.unwrap().is_empty());
+    assert_eq!(d.load_task_todos(t2.id).await.unwrap().len(), 1);
+
+    // Non-existent task is rejected
+    assert!(
+        d.replace_task_todos(
+            1 << 60,
+            &[TaskTodoInput {
+                content: "orphan".into(),
+                status: "pending".into(),
+            }]
+        )
+        .await
+        .is_err()
+    );
+
+    d.delete_task(t1.id).await.unwrap();
+    d.delete_task(t2.id).await.unwrap();
+}

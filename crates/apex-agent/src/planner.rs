@@ -278,6 +278,7 @@ impl ApexPlanner {
 
         let exp_id = ts.as_ref().map(|s| s.id()).unwrap_or(0);
         let todos = self.todo_for(exp_id);
+        tsx.set_todos(Some(todos.clone()));
         let env = ApexDataEnvelope::new(format!("plan-{}", exp_id));
         let overview = tsx.graph_overview_data();
         let mut trig_lines = Vec::new();

@@ -77,6 +77,7 @@ pub mod task_outcome;
 pub mod task_scope;
 pub mod task_scope_egress;
 pub mod task_templates;
+pub mod task_todos;
 pub mod tasks;
 pub mod testpg;
 pub mod tool_usage;

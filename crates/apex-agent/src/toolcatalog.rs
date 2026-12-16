@@ -94,6 +94,7 @@ pub fn builtin_tools_by_agent() -> HashMap<String, Vec<Arc<dyn ApexCoreTool>>> {
             ts.list_companies(),
             ts.save_task_credential(),
             ts.list_task_credentials(),
+            ts.todo_write(),
         ],
     );
     m

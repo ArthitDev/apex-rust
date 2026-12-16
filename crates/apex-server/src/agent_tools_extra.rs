@@ -14,7 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use apex_agent::bbot_ingest_tool::{BBOT_MAX_LINE_BYTES, read_bbot_jsonl};
-use apex_agent::core::{ApexAssetInputItem, ApexEgressPolicy};
+use apex_agent::core::{ApexAssetInputItem, ApexEgressPolicy, ApexTodoStore};
+use apex_agent::todos::{
+    TODO_WRITE_TOOL_NAME, format_todo_write_result, parse_todo_write_input,
+};
 use apex_agent::discovery_gate::{DiscoveryArtifact, discovery_coverage_fact_payload};
 use apex_agent::hypothesis::decode_hypothesis_payload;
 use apex_agent::knowledge_tool::knowledge_lookup_run;
@@ -39,6 +42,7 @@ use apex_db::constants::{
 use apex_db::coverage_ledger::CoverageEntry;
 use apex_db::exploration::Node;
 use apex_db::task_credentials::TaskCredentialInput;
+use apex_db::task_todos::TaskTodoInput;
 use apex_sandbox::policy::is_never_allowed_ip;
 use apex_support::harness::CoreTool;
 use apex_support::llm::Context;
@@ -1827,7 +1831,40 @@ pub(crate) fn planner_extra_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
         }));
     }
     out.push(steer_work_tool(c));
+    out.push(todo_write_tool(c));
     out
+}
+
+pub(crate) fn todo_write_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    // Standalone conversations (e.g. `pentest` with task_id == 0) have no task row
+    // in Postgres, so they keep an in-session todo store while task-scoped runs
+    // persist to `task_todos`.
+    let fallback = Arc::new(ApexTodoStore::new());
+    FnTool::build(spec(TODO_WRITE_TOOL_NAME), move |input| {
+        let c = c.clone();
+        let fallback = Arc::clone(&fallback);
+        Box::pin(async move {
+            let items = parse_todo_write_input(&input)?;
+            if c.task_id > 0 {
+                let db_items: Vec<TaskTodoInput> = items
+                    .iter()
+                    .map(|it| TaskTodoInput {
+                        content: it.content.clone(),
+                        status: it.status.as_str().to_string(),
+                    })
+                    .collect();
+                c.env
+                    .db
+                    .replace_task_todos(c.task_id, &db_items)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                fallback.set(items.clone());
+            }
+            tool_json(&format_todo_write_result(&items))
+        })
+    })
 }
 
 pub(crate) fn steer_work_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {

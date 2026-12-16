@@ -45,6 +45,7 @@ pub const EMBEDDED_MIGRATIONS: &[(&str, &str)] = &[
     ("0032_task_turbo_and_dreamer.sql", include_str!("../migrations/0032_task_turbo_and_dreamer.sql")),
     ("0033_semantic_memory.sql", include_str!("../migrations/0033_semantic_memory.sql")),
     ("0034_asset_source_provenance.sql", include_str!("../migrations/0034_asset_source_provenance.sql")),
+    ("0035_task_todos.sql", include_str!("../migrations/0035_task_todos.sql")),
 ];
 
 const SCHEMA_MIGRATIONS_TABLE: &str = r#"
