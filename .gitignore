@@ -13,3 +13,6 @@ web/out/
 /tok
 /data/
 /keys/
+
+# Local database/data backups from scripts/backup.sh
+backups/
