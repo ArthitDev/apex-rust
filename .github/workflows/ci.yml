@@ -125,6 +125,11 @@ jobs:
       - name: Validate HTTP goal verification script syntax
         run: bash -n scripts/verify-http-goal.sh
 
+      - name: Run roadmap verification and self-tests
+        run: |
+          node scripts/verify-roadmap.mjs --mode repo
+          node scripts/verify-roadmap.mjs --mode self-test
+
       - name: Validate workflow and compose YAML syntax
         run: |
           python3 -c "import yaml" 2>/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml)
