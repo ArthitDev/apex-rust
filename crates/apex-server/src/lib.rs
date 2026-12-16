@@ -25,6 +25,7 @@ pub mod agent_mcp_tools;
 pub mod agent_session;
 pub mod agent_skills;
 pub mod agent_tools;
+mod agent_tools_extra;
 pub mod ask_operator;
 pub mod auth;
 pub mod broadcast;
@@ -134,6 +135,8 @@ pub struct Server {
     pub chatbridge: Arc<ChatBridgeRunner>,
     /// Tool-call and target-gate interceptor (Go: `Manager.interceptor`).
     pub interceptor: Arc<apex_intercept::Interceptor>,
+    /// Shared per-task stateful mutation lease tracker.
+    pub stateful_guard: Arc<apex_intercept::StatefulTargetGuard>,
     /// Global atomic emergency stop switch (hydrated from PostgreSQL).
     pub emergency_stop: Arc<apex_guard::EmergencyStopSwitch>,
     /// In-memory mirror of the hash-chained security audit trail.
@@ -233,6 +236,7 @@ impl Server {
             notifier,
             chatbridge,
             interceptor,
+            stateful_guard: Arc::new(apex_intercept::StatefulTargetGuard::new()),
             emergency_stop,
             audit_chain,
             taint_tracker,

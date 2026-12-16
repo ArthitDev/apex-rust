@@ -549,6 +549,7 @@ dependencies = [
  "apex-config",
  "apex-db",
  "apex-egress",
+ "apex-ghidra",
  "apex-guard",
  "apex-intercept",
  "apex-llmpolicy",

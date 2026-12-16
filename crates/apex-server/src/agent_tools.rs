@@ -62,6 +62,7 @@ pub struct AgentEnv {
     pub evidence: EvidenceStore,
     pub registry: Option<Arc<ToolRegistry>>,
     pub runtime: Weak<TaskRuntime>,
+    pub stateful_guard: Arc<apex_intercept::StatefulTargetGuard>,
     pub data_dir: PathBuf,
     pub proxy_addr: String,
     pub guard: Option<GuardFactory>,
@@ -101,7 +102,7 @@ pub struct ToolCtx {
 }
 
 impl ToolCtx {
-    fn store(&self) -> apex_db::exploration::ExplorationStore<'_> {
+    pub(crate) fn store(&self) -> apex_db::exploration::ExplorationStore<'_> {
         self.env.db.exploration(self.exp_id)
     }
 }
@@ -117,7 +118,7 @@ pub struct FnTool {
 }
 
 impl FnTool {
-    fn build(
+    pub(crate) fn build(
         spec: (String, String, Value),
         f: impl Fn(Value) -> ToolFuture + Send + Sync + 'static,
     ) -> Arc<dyn CoreTool> {
@@ -168,6 +169,53 @@ pub fn descriptor(name: &str) -> Option<(String, String, Value)> {
         "goal_met" => ts.goal_met(),
         "report_finding" => ts.add_finding(),
         "record_fact" => ts.record_fact(),
+        "list_assets" => ts.list_assets(),
+        "list_companies" => ts.list_companies(),
+        "add_company_scope" => ts.add_company_scope(),
+        "add_task_scope" => ts.add_task_scope(),
+        "list_untested_assets" => ts.list_untested_assets(),
+        "insert_assets" => ts.insert_assets(),
+        "task_brief" => ts.task_brief_tool(),
+        "lease_status" => ts.lease_status(),
+        "wait_for_lease" => ts.wait_for_lease(),
+        "get_intent_context" => ts.get_intent_context(),
+        "record_coverage" => ts.record_coverage(),
+        "save_task_credential" => ts.save_task_credential(),
+        "list_task_credentials" => ts.list_task_credentials(),
+        "network_access" => ts.network_access(),
+        "knowledge_lookup" => ts.knowledge_lookup(),
+        "expand_digest" => ts.expand_digest(),
+        "get_worker_output" => ts.get_worker_output(),
+        "get_worker_trace" => ts.get_worker_trace(),
+        "search_all_worker_traces" => ts.search_all_worker_traces(),
+        "list_worker_traces" => ts.list_worker_traces(),
+        "upsert_hypothesis" => ts.upsert_hypothesis(),
+        "record_capability" => ts.record_capability(),
+        "report_planning_wait" => ts.report_planning_wait(),
+        "list_planning_continuations" => ts.list_planning_continuations(),
+        "kill_work" => ts.kill_work_tool(),
+        "steer_work" => ts.steer_work_tool(),
+        "add_hint" => ts.add_hint(),
+        "set_goals" => ts.set_goals(),
+        "set_constraints" => ts.set_constraints(),
+        "ingest_bbot" => apex_agent::bbot_ingest_tool::ingest_bbot_tool(Arc::new(ts.clone())),
+        "ingest_scan_output" => {
+            apex_agent::scan_ingest_tool::ingest_scan_output_tool(Arc::new(ts.clone()))
+        }
+        "ghidra_status" => ts.ghidra_status(),
+        "ghidra_analyze" => ts.ghidra_analyze(),
+        "ghidra_job" => ts.ghidra_job(),
+        "ghidra_functions" => ts.ghidra_functions(),
+        "ghidra_decompile" => ts.ghidra_decompile(),
+        "ghidra_strings" => ts.ghidra_strings(),
+        "ghidra_attack_surface" => ts.ghidra_attack_surface(),
+        "ask_operator" => {
+            return Some((
+                crate::ask_operator::ASK_OPERATOR_TOOL_NAME.to_string(),
+                crate::ask_operator::ASK_OPERATOR_DESCRIPTION.to_string(),
+                crate::ask_operator::ask_operator_input_schema(),
+            ));
+        }
         "ingest_source_routes" => {
             let (_, d, s) = ingest_source_routes_descriptor();
             return Some((name.to_string(), d, s));
@@ -202,7 +250,7 @@ pub fn descriptor(name: &str) -> Option<(String, String, Value)> {
     Some(spec_of(t))
 }
 
-fn spec(name: &str) -> (String, String, Value) {
+pub(crate) fn spec(name: &str) -> (String, String, Value) {
     descriptor(name).unwrap_or_else(|| {
         (
             name.to_string(),
@@ -212,7 +260,7 @@ fn spec(name: &str) -> (String, String, Value) {
     })
 }
 
-fn s_of(v: &Value, k: &str) -> String {
+pub(crate) fn s_of(v: &Value, k: &str) -> String {
     v.get(k)
         .and_then(|x| x.as_str())
         .unwrap_or("")
@@ -220,11 +268,11 @@ fn s_of(v: &Value, k: &str) -> String {
         .to_string()
 }
 
-fn pretty(v: &Value) -> String {
+pub(crate) fn pretty(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
-fn compact_node(n: &Node) -> Value {
+pub(crate) fn compact_node(n: &Node) -> Value {
     let mut m = Map::new();
     m.insert("id".into(), json!(n.id));
     m.insert("kind".into(), json!(n.kind));
@@ -597,48 +645,50 @@ async fn prove_goal(c: &ToolCtx, input: Value) -> Result<String, String> {
     Ok(format!("goal {goal} marked met"))
 }
 
-fn planner_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
-    let mut out = Vec::new();
-    {
+fn add_intent_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("add_intent"), move |input| {
         let c = c.clone();
-        out.push(FnTool::build(spec("add_intent"), move |input| {
-            let c = c.clone();
-            Box::pin(async move {
-                let batch = input
-                    .get("intents")
-                    .and_then(|v| v.as_array())
-                    .filter(|a| !a.is_empty())
-                    .cloned();
-                let is_batch = batch.is_some();
-                let items = batch.unwrap_or_else(|| vec![input.clone()]);
-                let mut ids = Vec::new();
-                let mut errs = Map::new();
-                for (i, raw) in items.iter().enumerate() {
-                    match add_one_intent(&c, raw).await {
-                        Ok(id) => ids.push(id),
-                        Err(e) => {
-                            ids.push(0);
-                            errs.insert(i.to_string(), json!(e));
-                        }
+        Box::pin(async move {
+            let batch = input
+                .get("intents")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .cloned();
+            let is_batch = batch.is_some();
+            let items = batch.unwrap_or_else(|| vec![input.clone()]);
+            let mut ids = Vec::new();
+            let mut errs = Map::new();
+            for (i, raw) in items.iter().enumerate() {
+                match add_one_intent(&c, raw).await {
+                    Ok(id) => ids.push(id),
+                    Err(e) => {
+                        ids.push(0);
+                        errs.insert(i.to_string(), json!(e));
                     }
                 }
-                if ids.iter().any(|i| *i > 0) {
-                    c.handle.notify();
-                }
-                if !is_batch {
-                    return match errs.get("0").and_then(|v| v.as_str()) {
-                        Some(e) => Err(e.to_string()),
-                        None => Ok(format!("intent created: {}", ids[0])),
-                    };
-                }
-                let mut res = json!({"ids": ids});
-                if !errs.is_empty() {
-                    res["errors"] = Value::Object(errs);
-                }
-                Ok(pretty(&res))
-            })
-        }));
-    }
+            }
+            if ids.iter().any(|i| *i > 0) {
+                c.handle.notify();
+            }
+            if !is_batch {
+                return match errs.get("0").and_then(|v| v.as_str()) {
+                    Some(e) => Err(e.to_string()),
+                    None => Ok(format!("intent created: {}", ids[0])),
+                };
+            }
+            let mut res = json!({"ids": ids});
+            if !errs.is_empty() {
+                res["errors"] = Value::Object(errs);
+            }
+            Ok(pretty(&res))
+        })
+    })
+}
+
+fn planner_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    let mut out = Vec::new();
+    out.push(add_intent_tool(c));
     {
         let c = c.clone();
         out.push(FnTool::build(spec("prove_goal"), move |input| {
@@ -670,6 +720,7 @@ fn planner_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
             })
         }));
     }
+    out.push(report_finding_tool(c));
     out
 }
 
@@ -1244,49 +1295,50 @@ fn source_and_memory_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
     out
 }
 
-fn worker_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
-    let mut out = Vec::new();
-    {
+fn record_fact_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("record_fact"), move |input| {
         let c = c.clone();
-        out.push(FnTool::build(spec("record_fact"), move |input| {
-            let c = c.clone();
-            Box::pin(async move {
-                let batch = input
-                    .get("facts")
-                    .and_then(|v| v.as_array())
-                    .filter(|a| !a.is_empty())
-                    .cloned();
-                let Some(items) = batch else {
-                    let id = record_fact(&c, &input).await?;
-                    return Ok(format!("fact recorded: {id}"));
-                };
-                let mut ids = Vec::new();
-                let mut errs = Map::new();
-                for (i, raw) in items.iter().enumerate() {
-                    match record_fact(&c, raw).await {
-                        Ok(id) => ids.push(id),
-                        Err(e) => {
-                            ids.push(0);
-                            errs.insert(i.to_string(), json!(e));
-                        }
+        Box::pin(async move {
+            let batch = input
+                .get("facts")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .cloned();
+            let Some(items) = batch else {
+                let id = record_fact(&c, &input).await?;
+                return Ok(format!("fact recorded: {id}"));
+            };
+            let mut ids = Vec::new();
+            let mut errs = Map::new();
+            for (i, raw) in items.iter().enumerate() {
+                match record_fact(&c, raw).await {
+                    Ok(id) => ids.push(id),
+                    Err(e) => {
+                        ids.push(0);
+                        errs.insert(i.to_string(), json!(e));
                     }
                 }
-                let mut res = json!({"ids": ids});
-                if !errs.is_empty() {
-                    res["errors"] = Value::Object(errs);
-                }
-                Ok(pretty(&res))
-            })
-        }));
-    }
-    {
+            }
+            let mut res = json!({"ids": ids});
+            if !errs.is_empty() {
+                res["errors"] = Value::Object(errs);
+            }
+            Ok(pretty(&res))
+        })
+    })
+}
+
+fn report_finding_tool(c: &ToolCtx) -> Arc<dyn CoreTool> {
+    let c = c.clone();
+    FnTool::build(spec("report_finding"), move |input| {
         let c = c.clone();
-        out.push(FnTool::build(spec("report_finding"), move |input| {
-            let c = c.clone();
-            Box::pin(async move { report_finding(&c, input).await })
-        }));
-    }
-    out
+        Box::pin(async move { report_finding(&c, input).await })
+    })
+}
+
+fn worker_write_tools(c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
+    vec![record_fact_tool(c), report_finding_tool(c)]
 }
 
 // ---------------------------------------------------------------------------
@@ -1662,17 +1714,48 @@ pub fn role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>> {
         "planner" => {
             tools.extend(planner_write_tools(c));
             tools.extend(source_and_memory_tools(c));
+            tools.extend(crate::agent_tools_extra::asset_scope_tools(c, true));
+            tools.push(crate::agent_tools_extra::network_access_tool(c));
+            tools.extend(crate::agent_tools_extra::lease_tools(c));
+            tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
+                c, true, true, true,
+            ));
+            tools.extend(crate::agent_tools_extra::planner_extra_tools(c));
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
         }
         "worker" => {
             tools.extend(worker_write_tools(c));
             tools.extend(source_and_memory_tools(c));
+            tools.extend(crate::agent_tools_extra::asset_scope_tools(c, false));
+            tools.push(crate::agent_tools_extra::insert_assets_tool(c));
+            tools.push(crate::agent_tools_extra::network_access_tool(c));
+            tools.push(crate::agent_tools_extra::task_brief_tool(c));
+            tools.extend(crate::agent_tools_extra::lease_tools(c));
+            tools.extend(crate::agent_tools_extra::worker_context_and_cred_tools(c));
+            tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
+                c, false, false, false,
+            ));
+            tools.extend(crate::agent_tools_extra::ingest_tools(c));
+            tools.extend(crate::agent_tools_extra::ghidra_tools(c));
+            tools.push(crate::agent_tools_extra::ask_operator_tool(c));
             tools.push(Arc::new(BashTool { c: c.clone() }));
             tools.extend(crate::agent_builtin_tools::workspace_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
         }
-        _ => {} // mainagent: read-only views (plus the registry's tools)
+        _ => {
+            // mainagent (and chat roles routed via role_tools): graph + mainagent scope/planning tools, no Bash/file/web.
+            tools.push(add_intent_tool(c));
+            tools.push(record_fact_tool(c));
+            tools.push(report_finding_tool(c));
+            tools.extend(crate::agent_tools_extra::asset_scope_tools(c, true));
+            tools.push(crate::agent_tools_extra::insert_assets_tool(c));
+            tools.push(crate::agent_tools_extra::network_access_tool(c));
+            tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
+                c, true, true, true,
+            ));
+            tools.extend(crate::agent_tools_extra::main_agent_extra_tools(c));
+        }
     }
     tools
 }
@@ -1687,6 +1770,12 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_builtin_tools::workspace_file_tools(c));
             tools.extend(crate::agent_builtin_tools::web_tools(c));
             tools.extend(source_and_memory_tools(c));
+            tools.extend(crate::agent_tools_extra::asset_scope_tools(c, false));
+            tools.push(crate::agent_tools_extra::insert_assets_tool(c));
+            tools.extend(crate::agent_tools_extra::save_and_list_credential_tools(c));
+            tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
+                c, false, false, false,
+            ));
         }
         "reporter" => {
             tools.extend(crate::agent_builtin_tools::readonly_file_tools(c));
@@ -1698,6 +1787,10 @@ pub fn conversation_role_tools(role: &str, c: &ToolCtx) -> Vec<Arc<dyn CoreTool>
             tools.extend(crate::agent_builtin_tools::web_tools(c));
             tools.extend(orchestration_readonly_tools(c));
             tools.extend(source_and_memory_tools(c));
+            tools.extend(crate::agent_tools_extra::asset_scope_tools(c, role != "reporter"));
+            tools.extend(crate::agent_tools_extra::trace_and_knowledge_tools(
+                c, false, false, false,
+            ));
         }
     }
     tools
@@ -2067,24 +2160,23 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn conversation_role_tools_match_agent_roles() {
+    fn offline_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://postgres@127.0.0.1:1/apex_offline_test")
             .expect("lazy pool");
         let db = Arc::new(DB { pool });
-        let tmp = tempfile::tempdir().expect("tempdir");
         let env = Arc::new(AgentEnv {
             db: db.clone(),
             evidence: EvidenceStore::new(db, None, tmp.path().join("evidence")),
             registry: None,
             runtime: Weak::new(),
+            stateful_guard: Arc::new(apex_intercept::StatefulTargetGuard::new()),
             data_dir: tmp.path().to_path_buf(),
             proxy_addr: String::new(),
             guard: None,
         });
-        let c = ToolCtx {
+        ToolCtx {
             env,
             task_id: 0,
             exp_id: 0,
@@ -2093,7 +2185,69 @@ mod tests {
             handle: crate::task_runtime::TaskHandle::new(0),
             plan: Arc::new(PlanState::default()),
             run_dir: tmp.path().join("conv1"),
+        }
+    }
+
+    fn seeded_tool_rows() -> Vec<apex_db::tools::Tool> {
+        let mut rows: Vec<apex_db::tools::Tool> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_row = |key: String, desc: String, schema: Value, agents: Vec<String>| {
+            if !seen.insert(key.clone()) {
+                return;
+            }
+            rows.push(apex_db::tools::Tool {
+                key,
+                system: true,
+                description: desc,
+                schema,
+                agents,
+                enabled: true,
+                kind: "builtin".into(),
+                exec: json!({}),
+                deferred: false,
+                calls: 0,
+            });
         };
+        for seed in apex_agent::toolcatalog::builtin_tool_seeds() {
+            push_row(seed.key, seed.desc, seed.schema, seed.agents);
+        }
+        for d in crate::agent_skills::skill_tool_descriptors() {
+            push_row(
+                d.name.to_string(),
+                d.description,
+                d.schema,
+                d.agents.iter().map(|s| s.to_string()).collect(),
+            );
+        }
+        for d in crate::tool_registry::orchestration_descriptors() {
+            push_row(
+                d.name.to_string(),
+                d.description,
+                d.schema,
+                d.agents.iter().map(|s| s.to_string()).collect(),
+            );
+        }
+        for d in crate::tool_registry::extended_agent_tool_descriptors() {
+            push_row(
+                d.name.to_string(),
+                d.description,
+                d.schema,
+                d.agents.iter().map(|s| s.to_string()).collect(),
+            );
+        }
+        push_row(
+            crate::ask_operator::ASK_OPERATOR_TOOL_NAME.to_string(),
+            crate::ask_operator::ASK_OPERATOR_DESCRIPTION.to_string(),
+            crate::ask_operator::ask_operator_input_schema(),
+            vec!["worker".into()],
+        );
+        rows
+    }
+
+    #[tokio::test]
+    async fn conversation_role_tools_match_agent_roles() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let c = offline_ctx(&tmp);
 
         let names = |role: &str| -> Vec<String> {
             conversation_role_tools(role, &c)
@@ -2125,6 +2279,233 @@ mod tests {
         assert!(reporter.contains(&"list_task_findings".to_string()));
         assert!(!reporter.contains(&"Bash".to_string()));
         assert!(!reporter.contains(&"WebFetch".to_string()));
+    }
+
+    #[tokio::test]
+    async fn role_tools_and_registry_cover_seeded_agent_tool_sets() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let c = offline_ctx(&tmp);
+        let reg = ToolRegistry::new(c.env.db.clone());
+        let rows = seeded_tool_rows();
+        let by_agent = apex_agent::toolcatalog::builtin_tools_by_agent();
+        let unbound = apex_agent::toolcatalog::default_unbound_tools();
+
+        for seed in apex_agent::toolcatalog::builtin_tool_seeds() {
+            assert!(
+                descriptor(&seed.key).is_some(),
+                "descriptor() must resolve seeded tool {}",
+                seed.key
+            );
+        }
+
+        for role in ["planner", "worker", "mainagent"] {
+            let raw_tools = role_tools(role, &c);
+            let raw_names: HashSet<String> =
+                raw_tools.iter().map(|t| t.name().to_string()).collect();
+
+            if let Some(expected_list) = by_agent.get(role) {
+                for t in expected_list {
+                    let tname = t.name();
+                    assert!(
+                        raw_names.contains(tname),
+                        "role_tools({role}) missing ApexToolSet tool {tname}: {raw_names:?}"
+                    );
+                }
+            }
+
+            let scope = RunScope {
+                agent_key: role.to_string(),
+                ..Default::default()
+            };
+            let resolved = reg.resolve_with_rows(&scope, raw_tools, rows.clone()).await;
+            let resolved_names: HashSet<String> =
+                resolved.iter().map(|t| t.name().to_string()).collect();
+
+            if let Some(expected_list) = by_agent.get(role) {
+                for t in expected_list {
+                    let tname = t.name();
+                    if unbound.contains(tname) {
+                        assert!(
+                            !resolved_names.contains(tname),
+                            "default-unbound tool {tname} should stay hidden after resolve for {role}"
+                        );
+                    } else {
+                        assert!(
+                            resolved_names.contains(tname),
+                            "resolved tools for {role} dropped seeded tool {tname}: {resolved_names:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Security / role-isolation checks on resolved sets.
+        let planner_resolved: HashSet<String> = reg
+            .resolve_with_rows(
+                &RunScope {
+                    agent_key: "planner".into(),
+                    ..Default::default()
+                },
+                role_tools("planner", &c),
+                rows.clone(),
+            )
+            .await
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        for must_have in [
+            "list_assets",
+            "list_companies",
+            "add_company_scope",
+            "add_task_scope",
+            "list_untested_assets",
+            "knowledge_lookup",
+            "get_worker_trace",
+            "lease_status",
+            "wait_for_lease",
+        ] {
+            assert!(planner_resolved.contains(must_have), "planner missing {must_have}");
+        }
+        for must_not_have in ["Bash", "Write", "Edit", "record_fact"] {
+            assert!(!planner_resolved.contains(must_not_have), "planner must not expose {must_not_have}");
+        }
+
+        let worker_resolved: HashSet<String> = reg
+            .resolve_with_rows(
+                &RunScope {
+                    agent_key: "worker".into(),
+                    ..Default::default()
+                },
+                role_tools("worker", &c),
+                rows,
+            )
+            .await
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        for must_have in [
+            "task_brief",
+            "list_assets",
+            "insert_assets",
+            "record_coverage",
+            "get_intent_context",
+            "save_task_credential",
+            "list_task_credentials",
+            "lease_status",
+            "wait_for_lease",
+            "knowledge_lookup",
+            "get_worker_trace",
+            "ghidra_status",
+            "ghidra_decompile",
+            "ask_operator",
+            "Bash",
+        ] {
+            assert!(worker_resolved.contains(must_have), "worker missing {must_have}");
+        }
+        assert!(!worker_resolved.contains("add_intent"));
+    }
+
+    #[test]
+    fn trusted_tool_names_keeps_untrusted_tools_excluded() {
+        let trusted = trusted_tool_names();
+        for untrusted in [
+            "list_assets",
+            "task_brief",
+            "list_companies",
+            "get_worker_trace",
+            "get_worker_output",
+            "search_all_worker_traces",
+            "list_worker_traces",
+            "knowledge_lookup",
+            "expand_digest",
+            "list_task_credentials",
+            "ingest_bbot",
+            "ingest_scan_output",
+            "ghidra_status",
+            "ghidra_decompile",
+        ] {
+            assert!(
+                !trusted.contains(untrusted),
+                "{untrusted} must stay outside trusted_tool_names()"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn extra_server_tools_validate_and_execute_offline() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let c = offline_ctx(&tmp);
+        let tools: std::collections::HashMap<String, Arc<dyn CoreTool>> = role_tools("worker", &c)
+            .into_iter()
+            .chain(role_tools("planner", &c))
+            .map(|t| (t.name().to_string(), t))
+            .collect();
+        let ctx = Context::background();
+
+        // lease_status works offline
+        let lease_res = tools["lease_status"]
+            .execute(&ctx, json!({}))
+            .await
+            .expect("lease_status");
+        let lease_val: Value = serde_json::from_str(&lease_res).expect("lease json");
+        assert!(lease_val.get("ttl_seconds").is_some());
+
+        // wait_for_lease requires non-empty host and succeeds offline when task_id == 0
+        assert!(tools["wait_for_lease"].execute(&ctx, json!({})).await.is_err());
+        let wait_res = tools["wait_for_lease"]
+            .execute(&ctx, json!({ "host": "app.example.com" }))
+            .await
+            .expect("wait_for_lease");
+        assert!(wait_res.contains("acquired"));
+
+        // knowledge_lookup queries embedded ATT&CK/WSTG/CWE/CAPEC pack
+        let kl = tools["knowledge_lookup"]
+            .execute(&ctx, json!({ "source": "cwe", "query": "CWE-639" }))
+            .await
+            .expect("knowledge_lookup");
+        let kl_val: Value = serde_json::from_str(&kl).expect("knowledge_lookup json");
+        assert_eq!(kl_val["source"], "cwe");
+        assert!(kl_val["total"].as_u64().unwrap_or(0) > 0);
+
+        // list_assets refuses empty unconditional queries
+        assert!(tools["list_assets"].execute(&ctx, json!({})).await.is_err());
+
+        // network_access rejects malformed hosts
+        assert!(
+            tools["network_access"]
+                .execute(&ctx, json!({ "host": "https://example.com/a", "reason": "check" }))
+                .await
+                .is_err()
+        );
+
+        // record_coverage enforces task context and DiscoveryArtifact completeness
+        let mut c_task = c.clone();
+        c_task.task_id = 42;
+        c_task.exp_id = 7;
+        let worker_task: std::collections::HashMap<String, Arc<dyn CoreTool>> =
+            role_tools("worker", &c_task)
+                .into_iter()
+                .map(|t| (t.name().to_string(), t))
+                .collect();
+        let incomplete_da = json!({
+            "surface": "https://example.com",
+            "risk_area": "route_discovery",
+            "outcome": "no_issue_found",
+            "evidence": "checked",
+            "discovery_artifact": {
+                "wordlist_run": { "wordlist": "small.txt", "entries_tested": 10 },
+                "nested_paths": [],
+                "parameters_tested": [],
+                "method_matrix": [],
+                "static_docs_js_reviewed": []
+            }
+        });
+        assert!(
+            worker_task["record_coverage"]
+                .execute(&ctx, incomplete_da)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

@@ -1855,6 +1855,13 @@ impl ApexToolSet {
         let mut props = Map::new();
         props.insert("asset_ids".to_string(), json!({"type": "array", "items": {"type": "integer"}}));
         props.insert("note".to_string(), str_prop("coverage note"));
+        props.insert("surface".to_string(), str_prop("tested surface/endpoint/host"));
+        props.insert("risk_area".to_string(), str_prop("vulnerability or risk class tested"));
+        props.insert("actor".to_string(), str_prop("optional actor/role tested"));
+        props.insert("outcome".to_string(), str_prop("reported|no_issue_found|ruled_out|not_applicable|needs_follow_up"));
+        props.insert("evidence".to_string(), str_prop("observed evidence"));
+        props.insert("reason".to_string(), str_prop("rationale when ruled_out/not_applicable"));
+        props.insert("discovery_artifact".to_string(), json!({"type": "object", "description": "5-part route discovery quality artifact (wordlist_run, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed)"}));
         Arc::new(ApexSpecTool {
             name: "record_coverage".to_string(),
             description: "Record coverage for tested assets.".to_string(),
@@ -1889,8 +1896,14 @@ impl ApexToolSet {
 
     pub fn upsert_hypothesis(&self) -> Arc<dyn ApexCoreTool> {
         let mut props = Map::new();
+        props.insert("id".to_string(), id_prop("optional existing hypothesis node id to update"));
         props.insert("summary".to_string(), str_prop("hypothesis summary"));
-        props.insert("state".to_string(), str_prop("open|confirmed|falsified"));
+        props.insert("hypothesis".to_string(), str_prop("optional hypothesis statement"));
+        props.insert("direction".to_string(), str_prop("optional exploration direction"));
+        props.insert("state".to_string(), str_prop("open|confirmed|falsified|closed"));
+        props.insert("close_reason".to_string(), str_prop("reason when closing/falsifying"));
+        props.insert("reopen_reason".to_string(), str_prop("reason when reopening"));
+        props.insert("new_evidence".to_string(), str_prop("new evidence justifying reopen"));
         let ts = self.clone();
         Arc::new(ApexSpecTool {
             name: "upsert_hypothesis".to_string(),
@@ -1920,8 +1933,17 @@ impl ApexToolSet {
 
     pub fn record_capability(&self) -> Arc<dyn ApexCoreTool> {
         let mut props = Map::new();
+        props.insert("status".to_string(), str_prop("held|required|closed (default held)"));
+        props.insert("holder".to_string(), str_prop("actor/principal holding or needing the capability"));
         props.insert("verb".to_string(), str_prop("capability verb"));
         props.insert("object".to_string(), str_prop("capability object"));
+        props.insert("precondition".to_string(), str_prop("optional precondition"));
+        props.insert("evidence".to_string(), str_prop("optional observed evidence"));
+        props.insert("confidence".to_string(), str_prop("observed|inferred"));
+        props.insert("proving_ids".to_string(), json!({"type": "array", "items": {"type": "integer"}}));
+        props.insert("asset_ids".to_string(), json!({"type": "array", "items": {"type": "integer"}}));
+        props.insert("traffic_refs".to_string(), json!({"type": "array", "items": {"type": "string"}}));
+        props.insert("close_reason".to_string(), str_prop("required when status=closed"));
         let ts = self.clone();
         Arc::new(ApexSpecTool {
             name: "record_capability".to_string(),
@@ -1952,6 +1974,7 @@ impl ApexToolSet {
     pub fn report_planning_wait(&self) -> Arc<dyn ApexCoreTool> {
         let mut props = Map::new();
         props.insert("wait_on_intent_id".to_string(), id_prop("paused or running intent id"));
+        props.insert("prerequisite_ids".to_string(), json!({"type": "array", "items": {"type": "integer"}, "description": "optional list of prerequisite intent ids"}));
         props.insert("reason".to_string(), str_prop("wait reason"));
         let ts = self.clone();
         Arc::new(ApexSpecTool {

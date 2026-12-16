@@ -369,7 +369,10 @@ impl ApexToolSet {
     pub fn list_assets(&self) -> Arc<dyn ApexCoreTool> {
         let mut props = Map::new();
         props.insert("dsl".to_string(), str_prop("DSL query expression"));
+        props.insert("q".to_string(), str_prop("keyword search query (alias for dsl)"));
         props.insert("type".to_string(), str_prop("asset type filter"));
+        props.insert("company_id".to_string(), int_prop("optional company id filter"));
+        props.insert("task_id".to_string(), int_prop("optional task id filter"));
         props.insert("id".to_string(), int_prop("fetch directly by a single asset id"));
         props.insert("ids".to_string(), json!({"type": "array", "items": {"type": "integer"}}));
         props.insert("limit".to_string(), int_prop("return cap, default 10, max 100"));

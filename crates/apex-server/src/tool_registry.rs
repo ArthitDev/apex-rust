@@ -340,6 +340,17 @@ pub async fn seed_tools(srv: &Server) {
             warn!(tool = t.name, err = %e, "[tools] seed extended tool failed");
         }
     }
+    if let Err(e) = pg
+        .seed_tool(
+            crate::ask_operator::ASK_OPERATOR_TOOL_NAME,
+            crate::ask_operator::ASK_OPERATOR_DESCRIPTION,
+            &crate::ask_operator::ask_operator_input_schema(),
+            &json!(["worker"]),
+        )
+        .await
+    {
+        warn!(tool = crate::ask_operator::ASK_OPERATOR_TOOL_NAME, err = %e, "[tools] seed ask_operator failed");
+    }
     seed_finding_traffic_tools(pg, &descriptors).await;
     crate::finding_workflow::seed_finding_workflow_tools(srv).await;
     if let Some(d) = descriptors
