@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-16
+
+### Fixed
+
+- **Live planner, worker, and main-agent runs now receive the tools their prompts and skills reference.** A real task run surfaced `unknown tool: list_assets` for the planner and `unknown tool: task_brief` for the worker because several seeded/agent-side tools were absent from the live `role_tools` sets. `crates/apex-server/src/agent_tools_extra.rs` now provides server-backed implementations and `role_tools`/`conversation_role_tools` wire them per role: asset and scope tools (`list_assets`, `list_companies`, `insert_assets`, `add_company_scope`, `add_task_scope`, `list_untested_assets`), coordination (`task_brief`, `lease_status`, `wait_for_lease`, `get_intent_context`, `record_coverage`, `ask_operator`, `save_task_credential`, `list_task_credentials`, `network_access`), traces/digest/knowledge (`knowledge_lookup`, `expand_digest`, `get_worker_output`, `get_worker_trace`, `search_all_worker_traces`, `list_worker_traces`), planner/main-agent controls (`upsert_hypothesis`, `record_capability`, `report_planning_wait`, `list_planning_continuations`, `kill_work`, `steer_work`, `add_hint`, `set_goals`, `set_constraints`), ingest (`ingest_bbot`, `ingest_scan_output`), and the `ghidra_*` client tools. The seeded schemas for `list_assets`, `record_coverage`, `upsert_hypothesis`, `record_capability`, and `report_planning_wait` were aligned; `ask_operator` is seeded for workers; `stateful_guard` is shared through `Server`/`AgentEnv`. `trusted_tool_names()` is unchanged so external-data tools remain framed as untrusted. Verified with `cargo check --workspace --tests` plus 498 server library tests, 109 agent library tests, and a live targetless task on the rebuilt image with zero `unknown tool` results.
+
 ## [0.9.2] - 2026-12-15
 
 ### Security
@@ -1562,7 +1568,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/dek1billiontoken/apex/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/dek1billiontoken/apex/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/dek1billiontoken/apex/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/dek1billiontoken/apex/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/dek1billiontoken/apex/compare/v0.8.2...v0.9.0
