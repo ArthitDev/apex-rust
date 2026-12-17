@@ -43,6 +43,24 @@ test("renders localized login copy when a locale is selected", async ({ page }) 
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
 });
 
+test("switches the login form to Thai and remembers the choice on reload", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Language", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "ไทย", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "เข้าสู่ระบบ" })).toBeVisible();
+  await expect(page.getByLabel("รหัสผ่าน", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "เข้าสู่ระบบ" })).toBeVisible();
+  await page.getByRole("button", { name: "ภาษา", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "ไทย", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemradio", { name: "English", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+});
+
 test("allows named RBAC user sign-in with editable username", async ({ page }) => {
   let receivedBody: { username?: string; password?: string } = {};
   await page.route("**/api/auth/login", async (route) => {
@@ -68,6 +86,17 @@ test("allows named RBAC user sign-in with editable username", async ({ page }) =
 
   await expect(page).toHaveURL(/\/function\/tasks\/?$/);
   expect(receivedBody).toEqual({ username: "alice.sec", password: "StrongPassphrase!2026" });
+});
+
+test("offers Thai during first time setup", async ({ page }) => {
+  await page.route("**/api/auth/status", (route) => route.fulfill({ json: { initialized: false } }));
+  await page.goto("/setup");
+  await page.getByRole("button", { name: "Language", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "ไทย", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "ตั้งรหัสผ่านเริ่มต้น" })).toBeVisible();
+  await expect(page.getByLabel("โทเค็นสำหรับตั้งค่า", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
 });
 
 test("setup page validates password policy and initializes instance", async ({ page }) => {

@@ -491,7 +491,7 @@ export function DetectionValidationTab() {
                     <SelectContent>
                       <SelectItem value="jsonl">JSONL</SelectItem>
                       <SelectItem value="csv">CSV</SelectItem>
-                      <SelectItem value="syslog">Syslog (RFC5424/3164)</SelectItem>
+                      <SelectItem value="syslog">{t("Syslog (RFC5424/3164)")}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

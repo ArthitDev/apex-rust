@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.9.6] - 2026-12-17
+
+### Added
+
+- **Dashboard language switcher.** Added `LanguageSwitcher` to the login, setup, main header, task detail header, and a Language card in System Settings, backed by the shared i18n locale store. The browser-persisted preference applies immediately and is not synced with the account.
+- **Localized settings surfaces.** Localized LLM profile sheet provider/key/gateway labels, notification channel field labels, Brave/Tavily search key labels, and the syslog option; added the new keys across all bundled locales and completed Thai translations for the touched screens.
+- **Language switcher e2e coverage.** Playwright cases cover switching the login form to Thai, persisting the choice across reload, switching back to English, and selecting Thai during first-time setup.
+
 ## [0.9.5] - 2026-12-17
 
 ### Added

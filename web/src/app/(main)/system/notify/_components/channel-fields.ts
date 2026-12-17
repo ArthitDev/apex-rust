@@ -40,7 +40,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   dingtalk: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://oapi.dingtalk.com/robot/send?access_token=...",
     },
@@ -56,7 +56,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   feishu: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...",
     },
@@ -70,7 +70,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   wecom: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
     },
@@ -106,7 +106,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   slack: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://hooks.slack.com/services/...",
       help: t(
@@ -117,7 +117,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   teams: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://….environment.api.powerplatform.com/powerautomate/automations/direct/workflows/…",
       help: t(
@@ -128,24 +128,24 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   discord: [
     {
       key: "webhook",
-      label: "Webhook URL",
+      label: t("Webhook URL"),
       kind: "text",
       placeholder: "https://discord.com/api/webhooks/...",
     },
   ],
   ntfy: [
-    { key: "server", label: "Server URL", kind: "text", placeholder: "https://ntfy.sh" },
-    { key: "topic", label: "Topic", kind: "text", placeholder: "apex-alerts" },
-    { key: "token", label: "Access token", kind: "password" },
-    { key: "priority", label: "Priority", kind: "number", placeholder: "3" },
-    { key: "tags", label: "Tags", kind: "text", placeholder: "warning,shield" },
+    { key: "server", label: t("Server URL"), kind: "text", placeholder: "https://ntfy.sh" },
+    { key: "topic", label: t("Topic"), kind: "text", placeholder: "apex-alerts" },
+    { key: "token", label: t("Access token"), kind: "password" },
+    { key: "priority", label: t("Priority"), kind: "number", placeholder: "3" },
+    { key: "tags", label: t("Tags"), kind: "text", placeholder: "warning,shield" },
   ],
   telegram: [
-    { key: "bot_token", label: "Bot Token", kind: "password", placeholder: "123456:ABC-DEF..." },
-    { key: "chat_id", label: "Chat ID", kind: "text", placeholder: "-1001234567890" },
+    { key: "bot_token", label: t("Bot Token"), kind: "password", placeholder: "123456:ABC-DEF..." },
+    { key: "chat_id", label: t("Chat ID"), kind: "text", placeholder: "-1001234567890" },
     {
       key: "base_url",
-      label: "API URL",
+      label: t("API URL"),
       kind: "text",
       placeholder: "https://api.telegram.org",
       help: t("Leave empty for the official URL; fill in when proxying a self-hosted Bot API"),

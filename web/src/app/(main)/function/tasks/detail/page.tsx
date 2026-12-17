@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { SourceSurfaceDiffPanel } from "@/components/source-surface-diff-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -535,6 +536,7 @@ function TaskDetailInner() {
             {controlIcon}
             {controlLabel}
           </Button>
+          <LanguageSwitcher compact />
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <ScopeApprovalBanner taskId={id} />
