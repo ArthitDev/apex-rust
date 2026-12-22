@@ -1502,6 +1502,20 @@ export const api = {
       profile_id,
     }),
 
+  // ---- vpn (gluetun control plane) ----
+  vpnStatus: () =>
+    get<{
+      enabled: boolean;
+      connected?: boolean;
+      provider?: string;
+      exitIP?: string;
+      country?: string;
+      city?: string;
+      error?: string;
+    }>("/vpn/status"),
+  vpnLocations: () => get<{ enabled: boolean; countries: string[] }>("/vpn/locations"),
+  vpnConnect: (country?: string) => post<{ ok: boolean }>("/vpn/connect", { country: country ?? "" }),
+  vpnDisconnect: () => post<{ ok: boolean }>("/vpn/disconnect", {}),
   // ---- agents ----
   agents: () => get<unknown>("/agents").then((r) => unwrapList<Agent>(r, "agents")),
   getAgent: (key: string) => get<AgentDetail>(`/agents/${key}`),

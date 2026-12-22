@@ -57,18 +57,38 @@ pub struct SkillUploadQuery {
 }
 
 pub async fn list_agents(State(srv): State<Arc<Server>>) -> ApiResult<Json<Value>> {
-    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
-        "SELECT key, name, COALESCE(role, ''), COALESCE(enabled, true) FROM agents ORDER BY key",
-    )
-    .fetch_all(&srv.db().pool)
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?;
-    let out: Vec<Value> = rows
-        .into_iter()
-        .map(|(key, name, role, enabled)| {
-            json!({ "key": key, "name": name, "role": role, "enabled": enabled })
-        })
-        .collect();
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM agents ORDER BY key")
+        .fetch_all(&srv.db().pool)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut out: Vec<Value> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(a) = srv.db().get_agent_by_key(&key).await.unwrap_or(None) else {
+            continue;
+        };
+        let mcp = srv.db().agent_visible(a.id, "mcp").await.unwrap_or_default();
+        let skill = srv.db().agent_skill_names(a.id).await.unwrap_or_default();
+        out.push(json!({
+            "id": a.id.to_string(),
+            "key": a.key,
+            "name": a.name,
+            "description": a.description,
+            "role": a.role,
+            "builtin": a.builtin,
+            "enabled": a.enabled,
+            "llm_profile_id": a.llm_profile_id,
+            "max_turns": a.max_turns,
+            "run_seconds": a.run_seconds,
+            "web_search": a.web_search,
+            "interactive_shell": a.interactive_shell,
+            "trigger_run_mode": a.trigger_run_mode,
+            "trigger_merge_mode": a.trigger_merge_mode,
+            "trigger_max_parallel": a.trigger_max_parallel,
+            "mcp_count": mcp.len(),
+            "skill_count": skill.len(),
+            "tool_count": 0,
+        }));
+    }
     ok_json(out)
 }
 

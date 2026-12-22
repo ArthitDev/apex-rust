@@ -11,4 +11,5 @@ pub mod settings;
 pub mod source_surface;
 pub mod tasks;
 pub mod traffic;
+pub mod vpn;
 pub mod workspace;

@@ -6,10 +6,13 @@ import {
   CheckIcon,
   ChevronDown,
   ChevronRight,
+  CopyIcon,
   CrosshairIcon,
   Flag,
   MessageSquare,
   PaperclipIcon,
+  PencilIcon,
+  RefreshCwIcon,
   ShieldAlertIcon,
   Terminal,
   UserIcon,
@@ -32,6 +35,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { Activity } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
@@ -605,6 +609,63 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
   return { text: body, attachments: [] };
 }
 
+// copyFallback copies via a temporary textarea + execCommand: the only path
+// that works outside a secure context (plain http).
+function copyFallback(text: string, done: () => void) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+    done();
+  } finally {
+    ta.remove();
+  }
+}
+
+// RowActions shows copy (and edit for human bubbles) on row hover.
+function RowActions({ text, onEdit, align = "left" }: { text: string | null; onEdit?: (text: string) => void; align?: "left" | "right" }) {
+  const [copied, setCopied] = React.useState(false);
+  if (!text) return null;
+  return (
+    <div className={cn("flex gap-1 opacity-50 transition-opacity hover:opacity-100", align === "right" && "justify-end")}>
+      <button
+        type="button"
+        aria-label={t("Copy message")}
+        title={t("Copy message")}
+        className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        onClick={() => {
+          const done = () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          };
+          if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => copyFallback(text, done));
+          } else {
+            copyFallback(text, done);
+          }
+        }}
+      >
+        {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+      </button>
+      {onEdit && (
+        <button
+          type="button"
+          aria-label={t("Edit message")}
+          title={t("Edit message")}
+          className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          onClick={() => onEdit(text)}
+        >
+          <PencilIcon className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 // UserRow renders a right-aligned chat bubble: either a human turn (the message you
 // sent the main agent) or, in a worker session, the LLM-generated intent that leads
 // it (intent=true) — same bubble, but a target icon instead of the human avatar.
@@ -614,10 +675,12 @@ function UserRow({
   step,
   intent,
   getDetail,
+  onEdit,
 }: {
   step: Activity;
   intent?: boolean;
   getDetail: (seq: number) => Promise<string>;
+  onEdit?: (text: string) => void;
 }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
   const [ref, inView] = useInView();
@@ -640,6 +703,17 @@ function UserRow({
     };
   }, [inView, step.seq, getDetail, step.summary, inline]);
   const { text, attachments, targetDerivedHosts } = parseUserBody(full ?? step.summary);
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState("");
+  function startEdit() {
+    setDraft(text ?? "");
+    setEditing(true);
+  }
+  function saveEdit() {
+    const value = draft.trim();
+    setEditing(false);
+    if (value && onEdit) onEdit(value);
+  }
   return (
     <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
@@ -666,11 +740,53 @@ function UserRow({
             ))}
           </div>
         )}
-        {text && (
+        {text && (editing ? (
+          <div className="flex min-w-0 max-w-full flex-col gap-2 rounded-lg rounded-tr-sm bg-primary px-3 py-2.5 shadow-lg ring-1 ring-primary-foreground/15">
+            <textarea
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  saveEdit();
+                }
+                if (e.key === "Escape") setEditing(false);
+              }}
+              rows={Math.min(8, draft.split("\n").length + 1)}
+              placeholder={t("Edit your message…")}
+              className="min-w-0 resize-none bg-transparent text-primary-foreground/90 text-sm outline-none placeholder:text-primary-foreground/40 [overflow-wrap:anywhere]"
+            />
+            <div className="flex items-center justify-between gap-2 border-primary-foreground/10 border-t pt-2">
+              <span className="hidden text-primary-foreground/40 text-[11px] sm:inline">
+                {t("Enter to send · Esc to cancel")}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="flex items-center gap-1 rounded-md px-2.5 py-1.5 text-primary-foreground/70 text-xs transition-colors hover:bg-primary-foreground/10 hover:text-primary-foreground"
+                  onClick={() => setEditing(false)}
+                >
+                  <XIcon className="size-3" />
+                  {t("Cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="flex items-center gap-1.5 rounded-md bg-primary-foreground px-2.5 py-1.5 font-semibold text-primary text-xs shadow-sm transition-colors hover:bg-primary-foreground/90"
+                  onClick={saveEdit}
+                >
+                  <RefreshCwIcon className="size-3" />
+                  {t("Send & regenerate")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
           <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-sm text-primary-foreground [overflow-wrap:anywhere]">
             {text}
           </div>
-        )}
+        ))}
+        <RowActions text={editing ? null : (full ?? step.summary)} onEdit={startEdit} align="right" />
         <ActivityTime ts={step.ts} />
       </div>
       <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10">
@@ -729,12 +845,14 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  onEditMessage,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onEditMessage?: (text: string) => void;
 }) {
   const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
@@ -753,7 +871,7 @@ function ExecView({
             <span className="h-px flex-1 bg-border" />
           </div>
         ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
+          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} onEdit={g.intent ? undefined : onEditMessage} />
         ) : g.type === "answer" ? (
           <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
         ) : g.type === "tool" ? (
@@ -784,6 +902,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  onEditMessage,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -791,6 +910,7 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  onEditMessage?: (text: string) => void;
 }) {
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
@@ -813,7 +933,7 @@ export function Transcript({
       className="flex flex-col gap-1"
       style={focusPadding ? { paddingBlock: focusPadding } : undefined}
     >
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} onEditMessage={onEditMessage} />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

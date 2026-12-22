@@ -10,7 +10,7 @@ use crate::chatupload;
 use crate::conversations;
 use crate::handlers::{
     agents, assets, chat, coverage_frontier, exploration, intercept, llm, memory, security,
-    settings, source_surface, tasks, traffic, workspace,
+    settings, source_surface, tasks, traffic, vpn, workspace,
 };
 use crate::middleware::{cors_mw, no_store_mw, require_auth_mw, security_headers_mw};
 use crate::perm::{Perm, RoutePerms};
@@ -227,6 +227,10 @@ pub fn build_router(srv: Arc<Server>) -> (Router, RoutePerms) {
     api = reg!(api, "/api/settings/web-search/test", post(settings::test_web_search), Perm::Authenticated, "POST /api/settings/web-search/test");
     api = reg!(api, "/api/settings/global-proxy/test", post(settings::test_global_proxy), Perm::Authenticated, "POST /api/settings/global-proxy/test");
     api = reg!(api, "/api/settings/python/detect", post(agents::detect_python), Perm::Authenticated, "POST /api/settings/python/detect");
+    api = reg!(api, "/api/vpn/status", get(vpn::vpn_status), Perm::Authenticated, "GET /api/vpn/status");
+    api = reg!(api, "/api/vpn/locations", get(vpn::vpn_locations), Perm::Authenticated, "GET /api/vpn/locations");
+    api = reg!(api, "/api/vpn/connect", post(vpn::vpn_connect), Perm::Authenticated, "POST /api/vpn/connect");
+    api = reg!(api, "/api/vpn/disconnect", post(vpn::vpn_disconnect), Perm::Authenticated, "POST /api/vpn/disconnect");
     api = reg!(api, "/api/notify/meta", get(settings::notify_meta), Perm::Authenticated, "GET /api/notify/meta");
     api = reg!(api, "/api/notify/channels", get(settings::notify_list_channels).post(settings::notify_create_channel), Perm::Authenticated, "ANY /api/notify/channels");
     api = reg!(api, "/api/notify/channels/{id}", patch(settings::notify_update_channel).delete(settings::notify_delete_channel), Perm::Authenticated, "ANY /api/notify/channels/{id}");

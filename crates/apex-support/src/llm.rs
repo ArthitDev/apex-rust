@@ -23,6 +23,8 @@ pub struct Config {
     pub model: String,
     pub custom_headers: HashMap<String, String>,
     pub extra_body: HashMap<String, Value>,
+    #[serde(default)]
+    pub session_header_key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -555,6 +557,19 @@ impl Provider for HttpProvider {
         }
         for (k, v) in &self.config.custom_headers {
             builder = builder.header(k, v);
+        }
+        if !self.config.session_header_key.is_empty() {
+            let mut sid = crate::transcript::session_id_from();
+            if sid.trim().is_empty() {
+                // Endpoints like opencode-go require a session header on every call.
+                // Fall back to a per-request id when no conversation session is in scope.
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                sid = format!("apex-{}-{}", std::process::id(), nanos);
+            }
+            builder = builder.header(&self.config.session_header_key, sid);
         }
         let resp = tokio::select! {
             _ = ctx.cancel.cancelled() => return Err(LlmError::Canceled),

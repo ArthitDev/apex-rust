@@ -60,6 +60,7 @@ pub fn llm_config_from_provider_config(cfg: &ProviderConfig) -> llm::Config {
         model: cfg.model.clone(),
         custom_headers: parse_custom_headers(&cfg.custom_headers),
         extra_body: HashMap::new(),
+        session_header_key: cfg.session_header_key.clone(),
     }
 }
 
@@ -1562,6 +1563,7 @@ impl ConversationRunner for RuntimeConversationRunner {
         Box::pin(async move {
             let db = srv.db();
             let c = run.conversation;
+            eprintln!("[convdbg] run start conv={} agent={}", c.id, c.agent_key);
             let agent = match db.get_agent_by_key(&c.agent_key).await {
                 Ok(Some(a)) if a.enabled => a,
                 _ => {
@@ -1580,6 +1582,7 @@ impl ConversationRunner for RuntimeConversationRunner {
                     return;
                 }
             };
+            eprintln!("[convdbg] agent loaded conv={}", c.id);
             let Some(resolved) = resolve_conv_provider(&source, &c).await else {
                 let _ = db
                     .append_conv_activity(
@@ -1698,6 +1701,7 @@ impl ConversationRunner for RuntimeConversationRunner {
                     let acts: Arc<Mutex<Vec<apex_agent::capture::Activity>>> =
                         Arc::new(Mutex::new(Vec::new()));
                     let sink = acts.clone();
+                    eprintln!("[convdbg] tools branch run_in_place start conv={}", c.id);
                     let res = apex_support::transcript::with_session_id(
                         session_id,
                         apex_llmrec::with_worker(
@@ -1706,9 +1710,10 @@ impl ConversationRunner for RuntimeConversationRunner {
                         ),
                     )
                     .await;
+                    eprintln!("[convdbg] run_in_place done conv={} fault={:?} captured={}", c.id, res.fault, acts.lock().len());
                     let captured: Vec<_> = std::mem::take(&mut *acts.lock());
                     for a in captured {
-                        if !matches!(a.kind.as_str(), "text" | "tool_use" | "tool_result" | "thinking") {
+                        if !matches!(a.kind.as_str(), "text" | "result" | "tool_use" | "tool_result" | "thinking") {
                             continue;
                         }
                         let mut row = to_db_activity(a);
@@ -1736,6 +1741,7 @@ impl ConversationRunner for RuntimeConversationRunner {
                 max_tokens: 4096,
                 ..Default::default()
             };
+            eprintln!("[convdbg] fallback complete path conv={}", c.id);
             let out = apex_support::transcript::with_session_id(
                 session_id,
                 apex_llmrec::with_worker(
@@ -1747,6 +1753,7 @@ impl ConversationRunner for RuntimeConversationRunner {
                 ),
             )
             .await;
+            eprintln!("[convdbg] complete returned conv={} ok={}", c.id, out.is_ok());
             let act = match out {
                 Ok(Ok((msg, _, usage))) => Activity {
                     worker: c.agent_key.clone(),

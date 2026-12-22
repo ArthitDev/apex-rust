@@ -126,7 +126,7 @@ services:
       APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Run scripts/quickstart.sh to generate .env.quickstart}
     ports:
       - "${APEX_BIND_ADDR:-127.0.0.1}:8787:8787"
-      - "127.0.0.1:8788:8788"
+      - "0.0.0.0:8788:8788"
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys

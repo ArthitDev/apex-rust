@@ -63,7 +63,128 @@ pub async fn list_tasks(
 ) -> ApiResult<Json<Value>> {
     let company_id = parse_company_filter(&q)?;
     let tasks = filter_tasks_by_company(srv.db().list_tasks().await?, company_id);
-    ok_json(task_list_payload(&tasks, srv.engine.active_task_id()))
+    let active = srv.engine.active_task_id();
+    let rows = enrich_task_metrics(&srv, &tasks).await;
+    ok_json(json!({
+        "tasks": rows,
+        "active": active.map(|id| id.to_string()).unwrap_or_default(),
+    }))
+}
+
+// Display status: a paused/queued task keeps its stored lifecycle status
+// ("created") in the DB, so derive the operator-facing value here (same as the
+// Go artex resolvedTaskStatus): terminal -> raw, queued -> queued,
+// paused -> paused, else raw.
+fn resolved_task_status(t: &apex_db::tasks::Task) -> String {
+    if apex_db::tasks::is_terminal(&t.status) {
+        return t.status.clone();
+    }
+    if t.queued {
+        return "queued".to_string();
+    }
+    if t.paused {
+        return "paused".to_string();
+    }
+    t.status.clone()
+}
+
+// Enrich task list rows with the aggregate metrics the web UI shows
+// (goal progress, finding severities, running workers, token totals, unix timestamps).
+// Mirrors the Go artex listTasks metrics so migrated + new tasks render identically.
+async fn enrich_task_metrics(srv: &Arc<Server>, tasks: &[apex_db::tasks::Task]) -> Vec<Value> {
+    use std::collections::HashMap;
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    let pool = &srv.db().pool;
+    let mut goals: HashMap<i64, (i64, i64)> = HashMap::new();
+    if let Ok(rows) = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT exploration_id, count(*), count(*) FILTER (WHERE state='met') FROM exploration_nodes WHERE kind='goal' GROUP BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (eid, total, met) in rows {
+            goals.insert(eid, (total, met));
+        }
+    }
+    let mut in_flight: HashMap<i64, i64> = HashMap::new();
+    if let Ok(rows) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT exploration_id, count(*) FROM exploration_nodes WHERE kind='intent' AND state='running' GROUP BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (eid, n) in rows {
+            in_flight.insert(eid, n);
+        }
+    }
+    let mut findings: HashMap<i64, (i64, i64, i64, i64)> = HashMap::new();
+    match sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        "SELECT task_id::bigint, (count(*) FILTER (WHERE severity='critical'))::bigint, (count(*) FILTER (WHERE severity='high'))::bigint, (count(*) FILTER (WHERE severity='medium'))::bigint, (count(*) FILTER (WHERE severity='low'))::bigint FROM findings WHERE task_id IS NOT NULL GROUP BY task_id",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => {
+            for (tid, c, h, m, l) in rows {
+                findings.insert(tid, (c, h, m, l));
+            }
+        }
+        Err(e) => eprintln!("[tasks] findings metrics query failed: {e}"),
+    }
+    let mut tokens: HashMap<i64, (i64, i64, i64, i64)> = HashMap::new();
+    match sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        "SELECT (task_id::bigint), COALESCE(sum(input_tokens),0)::bigint, COALESCE(sum(output_tokens),0)::bigint, COALESCE(sum(cache_read),0)::bigint, COALESCE(sum(cache_write),0)::bigint FROM llm_usage WHERE task_id IS NOT NULL AND task_id ~ '^[0-9]+$' GROUP BY task_id",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => {
+            for (tid, i, o, cr, cw) in rows {
+                tokens.insert(tid, (i, o, cr, cw));
+            }
+        }
+        Err(e) => eprintln!("[tasks] token metrics query failed: {e}"),
+    }
+    let mut last_activity: HashMap<i64, i64> = HashMap::new();
+    if let Ok(rows) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT exploration_id, COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0) FROM exploration_nodes GROUP BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (eid, ts) in rows {
+            last_activity.insert(eid, ts);
+        }
+    }
+    let mut out = Vec::with_capacity(tasks.len());
+    for t in tasks {
+        let mut v = match serde_json::to_value(t) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        v["status"] = json!(resolved_task_status(t));
+        let eid = t.exploration_id;
+        let (gt, gm) = goals.get(&eid).copied().unwrap_or((0, 0));
+        v["goals_total"] = json!(gt);
+        v["goals_met"] = json!(gm);
+        v["in_flight"] = json!(in_flight.get(&eid).copied().unwrap_or(0));
+        let f = findings.get(&t.id).copied().unwrap_or((0, 0, 0, 0));
+        v["findings"] = json!({"critical": f.0, "high": f.1, "medium": f.2, "low": f.3});
+        let tk = tokens.get(&t.id).copied().unwrap_or((0, 0, 0, 0));
+        v["tokens"] = json!({
+            "input_tokens": tk.0,
+            "output_tokens": tk.1,
+            "cache_read_tokens": tk.2,
+            "cache_write_tokens": tk.3,
+        });
+        v["created_unix"] = json!(t.created_at.timestamp());
+        v["completed_unix"] = json!(t.completed_at.map(|d| d.timestamp()).unwrap_or(0));
+        v["last_activity_unix"] = json!(last_activity.get(&eid).copied().unwrap_or(0));
+        out.push(v);
+    }
+    out
 }
 
 #[derive(Deserialize, Default)]
@@ -151,7 +272,9 @@ pub async fn get_task(
         .get_task(id)
         .await?
         .ok_or_else(|| ApiError::not_found("task not found"))?;
-    ok_json(task)
+    let mut v = serde_json::to_value(&task).map_err(|e| ApiError::internal(e.to_string()))?;
+    v["status"] = json!(resolved_task_status(&task));
+    ok_json(v)
 }
 
 /// Response body of `DELETE /api/tasks/{id}`: Go `DeleteTaskResult`, with the

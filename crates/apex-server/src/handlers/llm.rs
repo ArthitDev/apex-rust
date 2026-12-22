@@ -104,9 +104,9 @@ pub async fn set_llm(
     ok_json(body)
 }
 
-const LLM_PROBE_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+const LLM_PROBE_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const LLM_PROBE_MIN_TIMEOUT: Duration = Duration::from_millis(200);
-const LLM_PROBE_MAX_TIMEOUT: Duration = Duration::from_secs(30);
+const LLM_PROBE_MAX_TIMEOUT: Duration = Duration::from_secs(90);
 const LLM_PROBE_MAX_REPLY_CHARS: usize = 256;
 const LLM_PROBE_MAX_ERROR_CHARS: usize = 512;
 
@@ -211,6 +211,7 @@ struct ResolvedProbeParams {
     reasoning_effort: String,
     user_agent: String,
     custom_headers: String,
+    session_header_key: String,
     max_tokens_field: String,
     policy: Option<Value>,
     timeout: Duration,
@@ -339,7 +340,7 @@ fn resolve_probe_params(
         },
         provider: cfg.format.as_str().to_string(),
         base_url: cfg.base_url.clone(),
-        session_header_key,
+        session_header_key: session_header_key.clone(),
     };
     let policy = crate::llm_policy_preview::preview_llm_policy(&policy_req)
         .ok()
@@ -363,6 +364,7 @@ fn resolve_probe_params(
         reasoning_effort,
         user_agent,
         custom_headers,
+        session_header_key,
         max_tokens_field,
         policy,
         timeout,
@@ -392,6 +394,7 @@ fn build_probe_wire_request(params: &ResolvedProbeParams) -> Result<(String, Val
         model: params.model.clone(),
         custom_headers: parse_probe_custom_headers(&params.custom_headers),
         extra_body: HashMap::new(),
+        session_header_key: params.session_header_key.clone(),
     };
     let req = apex_support::llm::CompletionRequest {
         model: params.model.clone(),
@@ -588,6 +591,16 @@ async fn execute_llm_probe(params: &ResolvedProbeParams) -> Value {
     }
     for (k, v) in parse_probe_custom_headers(&params.custom_headers) {
         req = req.header(k, v);
+    }
+    if !params.session_header_key.is_empty() {
+        let sid = format!(
+            "apex-conntest-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        req = req.header(&params.session_header_key, sid);
     }
 
     let started = Instant::now();

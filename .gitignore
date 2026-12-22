@@ -16,3 +16,6 @@ web/out/
 
 # Local database/data backups from scripts/backup.sh
 backups/
+
+# gluetun control auth (contains API key)
+gluetun-auth/

@@ -69,8 +69,11 @@ async fn serve_from_dir(
     }
 
     let candidate = dir.join(rel);
+    let dir_index = dir.join(format!("{rel}/index.html"));
     let target = if candidate.is_file() {
         candidate
+    } else if dir_index.is_file() {
+        dir_index
     } else {
         let html_candidate = dir.join(format!("{rel}.html"));
         if html_candidate.is_file() {

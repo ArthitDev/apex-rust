@@ -719,9 +719,9 @@ function ChatView({
     }
   }
 
-  async function send() {
-    const msg = input.trim();
-    const atts = attachments;
+  async function send(explicit?: string) {
+    const msg = (explicit ?? input).trim();
+    const atts = explicit ? [] : attachments;
     if (side.handleCommand(msg, () => dispatch({ type: "composerChanged", patch: { input: "" } }))) return;
     if ((!msg && atts.length === 0) || sending || running) return;
     dispatch({ type: "messageSendStarted" });
@@ -812,6 +812,7 @@ function ChatView({
                   chat
                   fetchDetail={fetchDetail}
                   focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                  onEditMessage={(text: string) => void send(text)}
                 />
               </>
             )}

@@ -16,6 +16,8 @@ import { cn } from "@/lib/utils";
 
 import { EmergencyStopBanner } from "./emergency-stop-banner";
 import { SearchDialog } from "./sidebar/search-dialog";
+import { ThemeSwitcher } from "./sidebar/theme-switcher";
+import { VpnStatus } from "./vpn-status";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
@@ -120,7 +122,11 @@ export function MainContent({ children }: { children: ReactNode }) {
             />
             <SearchDialog />
           </div>
-          <LanguageSwitcher />
+          <div className="flex items-center gap-2">
+            <VpnStatus />
+            <LanguageSwitcher />
+            <ThemeSwitcher />
+          </div>
         </div>
       </header>
       <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">

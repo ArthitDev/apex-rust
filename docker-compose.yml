@@ -25,6 +25,40 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: apex-gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: mullvad
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES}
+      SERVER_COUNTRIES: Singapore
+      FIREWALL_OUTBOUND_SUBNETS: 172.16.0.0/12,192.168.32.0/20,100.80.235.32/32
+      HTTP_CONTROL_SERVER_ADDRESS: ":8000"
+      HTTP_CONTROL_SERVER_AUTH_CONFIG_FILEPATH: /gluetun/auth/config.toml
+    volumes:
+      - ./gluetun-auth:/gluetun/auth:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - runner-net
+      - scopedb
+    ports:
+      - "100.80.235.32:8887:8787"
+      - "100.80.235.32:8888:8788"
+      - "192.168.1.105:8887:8787"
+      - "10.203.7.1:8887:8787"
+      - "100.80.235.32:8082:8082"
+      - "192.168.1.105:8082:8082"
+      - "10.203.7.1:8082:8082"
+    restart: unless-stopped
+
   apex:
     build:
       context: .
@@ -34,8 +68,6 @@ services:
     # Bind all interfaces explicitly for clarity (apex-cli also accepts the
     # ":8787" shorthand, which normalize_listen_addr expands to 0.0.0.0:8787).
     command: ["-addr", "0.0.0.0:8787", "-proxy", "0.0.0.0:8788"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     image: apex:local
     security_opt:
       - "no-new-privileges:true"
@@ -44,9 +76,7 @@ services:
         condition: service_healthy
       apex-runner:
         condition: service_healthy
-    networks:
-      - default
-      - runner-net
+    network_mode: "service:gluetun"
     environment:
       APEX_PG_HOST: postgres
       APEX_PG_PORT: "5432"
@@ -79,9 +109,9 @@ services:
       APEX_SANDBOX: ${APEX_SANDBOX:-required}
       APEX_RUNNER_URL: ${APEX_RUNNER_URL:-http://apex-runner:8789}
       APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Please set APEX_RUNNER_TOKEN in .env}
-    ports:
-      - "${APEX_BIND_ADDR:-127.0.0.1}:8787:8787"
-      - "127.0.0.1:8788:8788"
+      RUST_LOG: debug
+      APEX_VPN_CONTROL_URL: http://127.0.0.1:8000
+      APEX_VPN_APIKEY: ${APEX_VPN_APIKEY}
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
@@ -150,6 +180,9 @@ services:
     profiles: ["build-only"]
 
 networks:
+  scopedb:
+    external: true
+    name: scopesentry-network
   runner-net:
     internal: true
   egress-net:
