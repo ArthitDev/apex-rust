@@ -75,7 +75,7 @@ pub async fn list_tasks(
 // ("created") in the DB, so derive the operator-facing value here (same as the
 // Go artex resolvedTaskStatus): terminal -> raw, queued -> queued,
 // paused -> paused, else raw.
-fn resolved_task_status(t: &apex_db::tasks::Task) -> String {
+fn resolved_task_status(t: &apex_db::tasks::Task, running: bool) -> String {
     if apex_db::tasks::is_terminal(&t.status) {
         return t.status.clone();
     }
@@ -84,6 +84,9 @@ fn resolved_task_status(t: &apex_db::tasks::Task) -> String {
     }
     if t.paused {
         return "paused".to_string();
+    }
+    if running {
+        return "running".to_string();
     }
     t.status.clone()
 }
@@ -158,14 +161,28 @@ async fn enrich_task_metrics(srv: &Arc<Server>, tasks: &[apex_db::tasks::Task]) 
             last_activity.insert(eid, ts);
         }
     }
+    let mut activity_last: HashMap<i64, i64> = HashMap::new();
+    if let Ok(rows) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT exploration_id, COALESCE(EXTRACT(EPOCH FROM MAX(created_at))::bigint, 0) FROM activity GROUP BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (eid, ts) in rows {
+            activity_last.insert(eid, ts);
+        }
+    }
+    let now_ts = chrono::Utc::now().timestamp();
     let mut out = Vec::with_capacity(tasks.len());
     for t in tasks {
         let mut v = match serde_json::to_value(t) {
             Ok(v) => v,
             Err(_) => continue,
         };
-        v["status"] = json!(resolved_task_status(t));
         let eid = t.exploration_id;
+        let act_ts = activity_last.get(&eid).copied().unwrap_or(0);
+        let recent = act_ts > 0 && (now_ts - act_ts) <= 180;
+        v["status"] = json!(resolved_task_status(t, srv.engine.is_task_running(t.id) || recent));
         let (gt, gm) = goals.get(&eid).copied().unwrap_or((0, 0));
         v["goals_total"] = json!(gt);
         v["goals_met"] = json!(gm);
@@ -181,7 +198,7 @@ async fn enrich_task_metrics(srv: &Arc<Server>, tasks: &[apex_db::tasks::Task]) 
         });
         v["created_unix"] = json!(t.created_at.timestamp());
         v["completed_unix"] = json!(t.completed_at.map(|d| d.timestamp()).unwrap_or(0));
-        v["last_activity_unix"] = json!(last_activity.get(&eid).copied().unwrap_or(0));
+        v["last_activity_unix"] = json!(std::cmp::max(last_activity.get(&eid).copied().unwrap_or(0), act_ts));
         out.push(v);
     }
     out
@@ -273,7 +290,15 @@ pub async fn get_task(
         .await?
         .ok_or_else(|| ApiError::not_found("task not found"))?;
     let mut v = serde_json::to_value(&task).map_err(|e| ApiError::internal(e.to_string()))?;
-    v["status"] = json!(resolved_task_status(&task));
+    let last_act: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(EXTRACT(EPOCH FROM MAX(created_at))::bigint, 0) FROM activity WHERE exploration_id = $1",
+    )
+    .bind(task.exploration_id)
+    .fetch_one(&srv.db().pool)
+    .await
+    .unwrap_or(0);
+    let recent = last_act > 0 && (chrono::Utc::now().timestamp() - last_act) <= 180;
+    v["status"] = json!(resolved_task_status(&task, srv.engine.is_task_running(task.id) || recent));
     ok_json(v)
 }
 

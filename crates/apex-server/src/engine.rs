@@ -108,6 +108,11 @@ impl Engine {
         *self.active_task_id.lock() = task_id;
     }
 
+    /// True when a task run token is currently registered (task loop active).
+    pub fn is_task_running(&self, task_id: i64) -> bool {
+        self.task_tokens.lock().contains_key(&task_id)
+    }
+
     pub fn register_task_token(&self, task_id: i64) -> CancellationToken {
         let tok = CancellationToken::new();
         self.task_tokens.lock().insert(task_id, tok.clone());
