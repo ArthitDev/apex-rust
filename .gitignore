@@ -19,3 +19,4 @@ backups/
 
 # gluetun control auth (contains API key)
 gluetun-auth/
+*.bak
