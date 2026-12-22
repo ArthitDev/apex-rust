@@ -1611,6 +1611,16 @@ impl ConversationRunner for RuntimeConversationRunner {
                 c.agent_key.trim()
             };
             let mut conv_system = format!("You are the {} agent.", agent.name);
+            // The agent's configured prompt (agent_prompts.current) drives behaviour
+            // (e.g. Auto's dispatch rules: spawn_task on a target). Append it after
+            // the role line so chat conversations follow the same prompt as tasks.
+            if let Ok(prompt_text) = db.current_prompt(agent.id).await {
+                let pt = prompt_text.trim();
+                if !pt.is_empty() {
+                    conv_system.push_str("\n\n");
+                    conv_system.push_str(pt);
+                }
+            }
             // A tool-capable turn combining role-appropriate host/orchestration
             // tools with the agent's registry-resolved tools (skills, MCP, custom).
             if let Some(env) = srv.agent_env.get().cloned() {

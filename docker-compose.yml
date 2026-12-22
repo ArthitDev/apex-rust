@@ -109,7 +109,6 @@ services:
       APEX_SANDBOX: ${APEX_SANDBOX:-required}
       APEX_RUNNER_URL: ${APEX_RUNNER_URL:-http://apex-runner:8789}
       APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Please set APEX_RUNNER_TOKEN in .env}
-      RUST_LOG: debug
       APEX_VPN_CONTROL_URL: http://127.0.0.1:8000
       APEX_VPN_APIKEY: ${APEX_VPN_APIKEY}
     volumes:

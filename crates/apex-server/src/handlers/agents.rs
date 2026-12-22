@@ -305,25 +305,58 @@ pub async fn save_prompt(
     Path(key): Path<String>,
     Json(body): Json<PromptBody>,
 ) -> ApiResult<Json<Value>> {
-    sqlx::query("UPDATE agents SET prompt = $1 WHERE key = $2")
-        .bind(&body.prompt)
+    // Versioned agent prompts (agent_prompts + agents.current_prompt_id); the
+    // legacy agents.prompt column no longer exists in this schema.
+    let new_id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO agent_prompts(agent_id, version, template_text, note)
+         SELECT a.id, COALESCE((SELECT max(version) FROM agent_prompts ap WHERE ap.agent_id=a.id),0)+1, $1, 'saved via api'
+         FROM agents a WHERE a.key = $2 RETURNING id",
+    )
+    .bind(&body.prompt)
+    .bind(&key)
+    .fetch_optional(&srv.db().pool)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let Some(id) = new_id else {
+        return Err(ApiError::not_found("agent not found"));
+    };
+    sqlx::query("UPDATE agents SET current_prompt_id = $1, updated_at = now() WHERE key = $2")
+        .bind(id)
         .bind(&key)
         .execute(&srv.db().pool)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    ok_json(json!({ "ok": true, "key": key }))
+    ok_json(json!({ "ok": true, "key": key, "version_id": id }))
 }
 
 pub async fn reset_prompt(
     State(srv): State<Arc<Server>>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    sqlx::query("UPDATE agents SET prompt = COALESCE(default_prompt, '') WHERE key = $1")
+    let seeds = apex_agent::promptcatalog::builtin_prompt_seeds();
+    let Some(default_text) = seeds.get(key.as_str()) else {
+        return Err(ApiError::not_found("no builtin prompt for this agent"));
+    };
+    let new_id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO agent_prompts(agent_id, version, template_text, note)
+         SELECT a.id, COALESCE((SELECT max(version) FROM agent_prompts ap WHERE ap.agent_id=a.id),0)+1, $1, 'reset to builtin'
+         FROM agents a WHERE a.key = $2 RETURNING id",
+    )
+    .bind(*default_text)
+    .bind(&key)
+    .fetch_optional(&srv.db().pool)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let Some(id) = new_id else {
+        return Err(ApiError::not_found("agent not found"));
+    };
+    sqlx::query("UPDATE agents SET current_prompt_id = $1, updated_at = now() WHERE key = $2")
+        .bind(id)
         .bind(&key)
         .execute(&srv.db().pool)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    ok_json(json!({ "ok": true, "key": key }))
+    ok_json(json!({ "ok": true, "key": key, "version_id": id }))
 }
 
 pub async fn save_wrapup(
