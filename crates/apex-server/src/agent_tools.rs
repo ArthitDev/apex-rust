@@ -10,6 +10,7 @@
 //! schemas come from the `ApexToolSet` descriptors so the DB seeds stay the
 //! single source of what the model sees.
 
+use tokio::io::AsyncReadExt;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1386,6 +1387,53 @@ fn sandbox_bash_request(command: String, timeout_s: u64) -> apex_sandbox::ExecRe
     }
 }
 
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R, cap: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < cap {
+                    let take = (cap - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// Reads child stdout/stderr with a hard cap (keeps draining so the child never
+/// blocks on a full pipe), unlike Command::output() which buffers everything.
+async fn capped_output(
+    cmd: &mut tokio::process::Command,
+    cap: usize,
+) -> std::io::Result<(Vec<u8>, Vec<u8>, std::process::ExitStatus)> {
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let so = child.stdout.take();
+    let se = child.stderr.take();
+    let (o, e) = tokio::join!(
+        async {
+            match so {
+                Some(s) => read_capped(s, cap).await,
+                None => Vec::new(),
+            }
+        },
+        async {
+            match se {
+                Some(s) => read_capped(s, cap).await,
+                None => Vec::new(),
+            }
+        }
+    );
+    let status = child.wait().await?;
+    Ok((o, e, status))
+}
+
 async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, String> {
     let command = s_of(&input, "command");
     if command.is_empty() {
@@ -1483,7 +1531,9 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
     for (k, v) in proxy {
         cmd.env(k, v);
     }
-    let fut = cmd.output();
+    // Cap captured output so a chatty command cannot balloon process memory
+    // (Command::output() buffers the entire stdout/stderr with no limit).
+    let fut = capped_output(&mut cmd, 1_048_576);
     let out = tokio::select! {
         r = tokio::time::timeout(std::time::Duration::from_secs(timeout_s), fut) => match r {
             Ok(r) => r.map_err(|e| e.to_string())?,
@@ -1491,16 +1541,17 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
         },
         _ = ctx.cancel.cancelled() => return Err("cancelled".into()),
     };
-    let mut text = clip_output(&String::from_utf8_lossy(&out.stdout));
-    let err = String::from_utf8_lossy(&out.stderr);
+    let (o_bytes, e_bytes, status) = out;
+    let mut text = clip_output(&String::from_utf8_lossy(&o_bytes));
+    let err = String::from_utf8_lossy(&e_bytes);
     if !err.is_empty() {
         text.push_str("\n[stderr]\n");
         text.push_str(&clip_output(&err));
     }
-    if !out.status.success() {
+    if !status.success() {
         return Err(format!(
             "{text}\n[exit code {}]",
-            out.status.code().unwrap_or(-1)
+            status.code().unwrap_or(-1)
         ));
     }
     Ok(text)

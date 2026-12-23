@@ -69,6 +69,8 @@ services:
     # ":8787" shorthand, which normalize_listen_addr expands to 0.0.0.0:8787).
     command: ["-addr", "0.0.0.0:8787", "-proxy", "0.0.0.0:8788"]
     image: apex:local
+    mem_limit: 8g
+    memswap_limit: 12g
     security_opt:
       - "no-new-privileges:true"
     depends_on:
@@ -109,6 +111,7 @@ services:
       APEX_SANDBOX: ${APEX_SANDBOX:-required}
       APEX_RUNNER_URL: ${APEX_RUNNER_URL:-http://apex-runner:8789}
       APEX_RUNNER_TOKEN: ${APEX_RUNNER_TOKEN:?Please set APEX_RUNNER_TOKEN in .env}
+      MALLOC_ARENA_MAX: "2"
       APEX_VPN_CONTROL_URL: http://127.0.0.1:8000
       APEX_VPN_APIKEY: ${APEX_VPN_APIKEY}
     volumes:
