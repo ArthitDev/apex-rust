@@ -1405,6 +1405,14 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R, cap: usize) -> V
     out
 }
 
+fn kill_process_group(pgid: Option<u32>) {
+    if let Some(p) = pgid {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{p}")])
+            .status();
+    }
+}
+
 /// Reads child stdout/stderr with a hard cap (keeps draining so the child never
 /// blocks on a full pipe), unlike Command::output() which buffers everything.
 async fn capped_output(
@@ -1532,14 +1540,45 @@ async fn run_bash(c: &ToolCtx, ctx: &Context, input: Value) -> Result<String, St
         cmd.env(k, v);
     }
     // Cap captured output so a chatty command cannot balloon process memory
-    // (Command::output() buffers the entire stdout/stderr with no limit).
-    let fut = capped_output(&mut cmd, 1_048_576);
+    // (Command::output() buffers the entire stdout/stderr with no limit), and
+    // run in its own process group so timeout/cancel kills grandchildren too.
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let pgid = child.id();
+    let so = child.stdout.take();
+    let se = child.stderr.take();
+    let io = async move {
+        let (o, e) = tokio::join!(
+            async {
+                match so {
+                    Some(s) => read_capped(s, 1_048_576).await,
+                    None => Vec::new(),
+                }
+            },
+            async {
+                match se {
+                    Some(s) => read_capped(s, 1_048_576).await,
+                    None => Vec::new(),
+                }
+            }
+        );
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        Ok::<(Vec<u8>, Vec<u8>, std::process::ExitStatus), String>((o, e, status))
+    };
     let out = tokio::select! {
-        r = tokio::time::timeout(std::time::Duration::from_secs(timeout_s), fut) => match r {
-            Ok(r) => r.map_err(|e| e.to_string())?,
-            Err(_) => return Err(format!("[timed out after {timeout_s}s]")),
+        r = tokio::time::timeout(std::time::Duration::from_secs(timeout_s), io) => match r {
+            Ok(r) => r?,
+            Err(_) => {
+                kill_process_group(pgid);
+                return Err(format!("[timed out after {timeout_s}s]"));
+            }
         },
-        _ = ctx.cancel.cancelled() => return Err("cancelled".into()),
+        _ = ctx.cancel.cancelled() => {
+            kill_process_group(pgid);
+            return Err("cancelled".into());
+        }
     };
     let (o_bytes, e_bytes, status) = out;
     let mut text = clip_output(&String::from_utf8_lossy(&o_bytes));
